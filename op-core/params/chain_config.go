@@ -62,6 +62,9 @@ type ChainConfig struct {
 	JovianTime   *uint64  `json:"jovianTime,omitempty"`   // Jovian switch time (nil = no fork, 0 = already on optimism jovian)
 	KarstTime    *uint64  `json:"karstTime,omitempty"`    // Karst switch time (nil = no fork, 0 = already on optimism karst)
 	LagoonTime   *uint64  `json:"lagoonTime,omitempty"`   // Lagoon switch time (nil = no fork, 0 = already on optimism lagoon)
+
+	// Celo
+	Cel2Time *uint64 `json:"cel2Time,omitempty"` // Cel2 switch time (nil = no fork, 0 = already on cel2)
 }
 
 // ActivationTime returns the activation timestamp of the given timestamp-based
@@ -135,6 +138,12 @@ func (c *ChainConfig) SetActivationTime(fork forks.Name, timestamp *uint64) {
 func (c *ChainConfig) IsForkActive(fork forks.Name, timestamp uint64) bool {
 	activationTime := c.ActivationTime(fork)
 	return activationTime != nil && timestamp >= *activationTime
+}
+
+// IsCel2 returns whether the Cel2 fork, Celo's transition to an OP Stack L2, is active
+// at the given timestamp. Cel2 is not an OP Stack fork, so it has no forks.Name.
+func (c *ChainConfig) IsCel2(time uint64) bool {
+	return c.Cel2Time != nil && time >= *c.Cel2Time
 }
 
 // IsRegolith returns whether the Regolith fork is active at the given timestamp.

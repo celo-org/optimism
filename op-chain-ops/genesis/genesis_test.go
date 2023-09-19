@@ -49,6 +49,8 @@ func TestNewL2GenesisMatchesOpGeth(t *testing.T) {
 			want.Config = opgethtest.ChainConfig(t, config.L2ChainID, func(fork forks.Name) *uint64 {
 				return offsetToUpgradeTime((*hexutil.Uint64)(config.ForkTimeOffset(fork)), g.Timestamp)
 			})
+			// Celo: Cel2 activates with Regolith.
+			want.Config.Cel2Time = want.Config.RegolithTime
 			want.Config.Optimism = &params.OptimismConfig{
 				EIP1559Denominator:       config.EIP1559Denominator,
 				EIP1559Elasticity:        config.EIP1559Elasticity,
