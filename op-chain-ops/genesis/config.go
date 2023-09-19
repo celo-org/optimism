@@ -1188,6 +1188,7 @@ func (d *DeployConfig) RollupConfig(l1StartBlock *eth.BlockRef, l2GenesisBlockHa
 		AltDAConfig:            altDA,
 		ChainOpConfig:          chainOpConfig,
 		SettlementChainID:      d.SettlementChainID,
+		Cel2Time:               d.RegolithTime(l2GenesisTime),
 	}, nil
 }
 
