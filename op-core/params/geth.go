@@ -49,6 +49,7 @@ func (c *ChainConfig) GethChainConfig() *gethparams.ChainConfig {
 		JovianTime:              c.JovianTime,
 		KarstTime:               c.KarstTime,
 		LagoonTime:              c.LagoonTime,
+		Cel2Time:                c.Cel2Time,
 	}
 
 	if c.Optimism != nil {

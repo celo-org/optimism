@@ -273,3 +273,23 @@ func TestChainConfigJSONNilOptimism(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &got))
 	require.Nil(t, got.Optimism)
 }
+
+// TestChainConfigJSONCel2 checks that Cel2Time reaches the go-ethereum config and
+// survives a JSON round trip, so that a genesis read and written back keeps Cel2.
+func TestChainConfigJSONCel2(t *testing.T) {
+	cfg := jsonTestConfig(t, forkstest.Staggered())
+	cfg.Cel2Time = ptr.New[uint64](1234)
+	require.True(t, cfg.IsCel2(1234))
+	require.False(t, cfg.IsCel2(1233))
+	require.Equal(t, cfg.Cel2Time, cfg.GethChainConfig().Cel2Time)
+
+	data, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"cel2Time":1234`)
+
+	var decoded ChainConfig
+	require.NoError(t, json.Unmarshal(data, &decoded))
+	require.Equal(t, cfg.Cel2Time, decoded.Cel2Time)
+
+	require.False(t, (&ChainConfig{}).IsCel2(0), "Cel2 must be inactive when unscheduled")
+}

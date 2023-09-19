@@ -70,6 +70,7 @@ func NewL2Genesis(config *DeployConfig, l1StartHeader *eth.BlockRef) (*opgenesis
 		JovianTime:   config.JovianTime(l2GenesisTime),
 		KarstTime:    config.KarstTime(l2GenesisTime),
 		LagoonTime:   config.LagoonTime(l2GenesisTime),
+		Cel2Time:     config.RegolithTime(l2GenesisTime),
 		Optimism: &opparams.OptimismConfig{
 			EIP1559Denominator:       eip1559Denom,
 			EIP1559Elasticity:        eip1559Elasticity,
