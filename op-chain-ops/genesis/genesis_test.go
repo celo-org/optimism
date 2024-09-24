@@ -51,6 +51,7 @@ func TestNewL2GenesisMatchesOpGeth(t *testing.T) {
 			})
 			// Celo: Cel2 activates with Regolith.
 			want.Config.Cel2Time = want.Config.RegolithTime
+			want.Config.Celo = &params.CeloConfig{EIP1559BaseFeeFloor: config.EIP1559BaseFeeFloor}
 			want.Config.Optimism = &params.OptimismConfig{
 				EIP1559Denominator:       config.EIP1559Denominator,
 				EIP1559Elasticity:        config.EIP1559Elasticity,

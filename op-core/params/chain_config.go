@@ -42,6 +42,13 @@ func (o *OptimismConfig) String() string {
 	return "optimism"
 }
 
+// CeloConfig holds the Celo-specific parameters of a chain. The JSON field names mirror
+// op-geth's params.CeloConfig.
+type CeloConfig struct {
+	// EIP1559BaseFeeFloor is the fixed floor of the EIP-1559 base fee.
+	EIP1559BaseFeeFloor uint64 `json:"eip1559BaseFeeFloor"`
+}
+
 // ChainConfig is the OP-Stack hardfork schedule and configuration of a chain. It is
 // a standalone type: it does not embed go-ethereum's params.ChainConfig, so it carries
 // only OP-specific state and the predicates below. Code that needs a go-ethereum config
@@ -64,7 +71,8 @@ type ChainConfig struct {
 	LagoonTime   *uint64  `json:"lagoonTime,omitempty"`   // Lagoon switch time (nil = no fork, 0 = already on optimism lagoon)
 
 	// Celo
-	Cel2Time *uint64 `json:"cel2Time,omitempty"` // Cel2 switch time (nil = no fork, 0 = already on cel2)
+	Cel2Time *uint64     `json:"cel2Time,omitempty"` // Cel2 switch time (nil = no fork, 0 = already on cel2)
+	Celo     *CeloConfig `json:"celo,omitempty"`
 }
 
 // ActivationTime returns the activation timestamp of the given timestamp-based
