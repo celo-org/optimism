@@ -41,10 +41,30 @@ func jsonTestConfig(t *testing.T, s forkstest.Schedule) *ChainConfig {
 var jsonTestCases = []struct {
 	name     string
 	schedule forkstest.Schedule
+	// Celo: celo sets the Celo fields on both configs (see setCeloTestFields).
+	celo bool
 }{
 	{name: "pre-Karst", schedule: forkstest.AtGenesisThrough(forks.Jovian)},
 	{name: "Karst", schedule: forkstest.Override(forkstest.AtGenesisThrough(forks.Jovian), forks.Karst, ptr.New[uint64](9000))},
 	{name: "staggered", schedule: forkstest.Staggered()},
+	{name: "Celo", schedule: forkstest.Staggered(), celo: true},
+}
+
+// jsonTestConfigs returns op-geth's reference config and the op-core config for schedule s,
+// with the Celo fields set on both if celo is true.
+func jsonTestConfigs(t *testing.T, s forkstest.Schedule, celo bool) (*gethparams.ChainConfig, *ChainConfig) {
+	opGeth, cfg := opgethtest.ChainConfig(t, 901, s), jsonTestConfig(t, s)
+	if celo {
+		setCeloTestFields(opGeth, cfg)
+	}
+	return opGeth, cfg
+}
+
+// setCeloTestFields sets the same Celo fields on an op-geth config and an op-core config.
+func setCeloTestFields(opGeth *gethparams.ChainConfig, cfg *ChainConfig) {
+	opGeth.Cel2Time, cfg.Cel2Time = ptr.New[uint64](1234), ptr.New[uint64](1234)
+	opGeth.Celo = &gethparams.CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000}
+	cfg.Celo = &CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000}
 }
 
 func requireConfigEqual(t *testing.T, want, got *ChainConfig) {
@@ -140,9 +160,10 @@ func TestChainConfigJSONDirectFieldsDominate(t *testing.T) {
 func TestChainConfigJSONMatchesOpGeth(t *testing.T) {
 	for _, tc := range jsonTestCases {
 		t.Run(tc.name, func(t *testing.T) {
-			want, err := json.Marshal(opgethtest.ChainConfig(t, 901, tc.schedule))
+			opGeth, cfg := jsonTestConfigs(t, tc.schedule, tc.celo)
+			want, err := json.Marshal(opGeth)
 			require.NoError(t, err)
-			got, err := json.Marshal(jsonTestConfig(t, tc.schedule))
+			got, err := json.Marshal(cfg)
 			require.NoError(t, err)
 			require.Equal(t, parseJSONObject(t, want), parseJSONObject(t, got))
 		})
@@ -162,7 +183,8 @@ func TestChainConfigJSONKeyOrder(t *testing.T) {
 	}
 	for _, tc := range jsonTestCases {
 		t.Run(tc.name, func(t *testing.T) {
-			opGethJSON, err := json.Marshal(opgethtest.ChainConfig(t, 901, tc.schedule))
+			opGeth, cfg := jsonTestConfigs(t, tc.schedule, tc.celo)
+			opGethJSON, err := json.Marshal(opGeth)
 			require.NoError(t, err)
 			opGethKeys := objectKeys(t, opGethJSON)
 			isOP := func(k string) bool { return opKeys[k] }
@@ -171,7 +193,7 @@ func TestChainConfigJSONKeyOrder(t *testing.T) {
 				slices.DeleteFunc(slices.Clone(opGethKeys), func(k string) bool { return !isOP(k) }),
 			)
 
-			got, err := json.Marshal(jsonTestConfig(t, tc.schedule))
+			got, err := json.Marshal(cfg)
 			require.NoError(t, err)
 			require.Equal(t, want, objectKeys(t, got))
 			require.Equal(t, "chainId", want[0])
@@ -274,22 +296,28 @@ func TestChainConfigJSONNilOptimism(t *testing.T) {
 	require.Nil(t, got.Optimism)
 }
 
-// TestChainConfigJSONCel2 checks that Cel2Time reaches the go-ethereum config and
-// survives a JSON round trip, so that a genesis read and written back keeps Cel2.
-func TestChainConfigJSONCel2(t *testing.T) {
+// TestChainConfigJSONCelo checks that the Celo fields reach the go-ethereum config and
+// survive a JSON round trip, so that a genesis read and written back keeps Cel2 and the
+// base fee floor.
+func TestChainConfigJSONCelo(t *testing.T) {
 	cfg := jsonTestConfig(t, forkstest.Staggered())
 	cfg.Cel2Time = ptr.New[uint64](1234)
+	cfg.Celo = &CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000}
 	require.True(t, cfg.IsCel2(1234))
 	require.False(t, cfg.IsCel2(1233))
 	require.Equal(t, cfg.Cel2Time, cfg.GethChainConfig().Cel2Time)
+	require.Equal(t, &gethparams.CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000}, cfg.GethChainConfig().Celo)
+	require.Nil(t, (&ChainConfig{}).GethChainConfig().Celo)
 
 	data, err := json.Marshal(cfg)
 	require.NoError(t, err)
 	require.Contains(t, string(data), `"cel2Time":1234`)
+	require.Contains(t, string(data), `"celo":{"eip1559BaseFeeFloor":25000000000}`)
 
 	var decoded ChainConfig
 	require.NoError(t, json.Unmarshal(data, &decoded))
 	require.Equal(t, cfg.Cel2Time, decoded.Cel2Time)
+	require.Equal(t, cfg.Celo, decoded.Celo)
 
 	require.False(t, (&ChainConfig{}).IsCel2(0), "Cel2 must be inactive when unscheduled")
 }

@@ -49,7 +49,8 @@ func (c *ChainConfig) GethChainConfig() *gethparams.ChainConfig {
 		JovianTime:              c.JovianTime,
 		KarstTime:               c.KarstTime,
 		LagoonTime:              c.LagoonTime,
-		Cel2Time:                c.Cel2Time,
+		// Celo
+		Cel2Time: c.Cel2Time,
 	}
 
 	if c.Optimism != nil {
@@ -60,6 +61,11 @@ func (c *ChainConfig) GethChainConfig() *gethparams.ChainConfig {
 		if c.Optimism.EIP1559DenominatorCanyon != nil {
 			out.Optimism.EIP1559DenominatorCanyon = ptr.New(*c.Optimism.EIP1559DenominatorCanyon)
 		}
+	}
+
+	// Celo: the fixed floor of the EIP-1559 base fee.
+	if c.Celo != nil {
+		out.Celo = &gethparams.CeloConfig{EIP1559BaseFeeFloor: c.Celo.EIP1559BaseFeeFloor}
 	}
 
 	// special overrides for OP-Stack chains with pre-Regolith upgrade history
