@@ -209,20 +209,21 @@ run_scenario \
   "Scheduled: build_four_hours" \
   "scheduled_pipeline" "" "" "build_four_hours" \
   '{}' \
-  scheduled_todo_issues scheduled_cannon_full_tests
+  --not scheduled_todo_issues scheduled_cannon_full_tests
 
 run_scenario \
   "Scheduled: build_daily" \
   "scheduled_pipeline" "" "" "build_daily" \
   '{}' \
-  scheduled_preimage_reproducibility scheduled_stale_check scheduled_heavy_fuzz_tests scheduled_daily_tests scheduled_shipped_binaries scheduled_sp1_elf_smoke circleci_schedule_trigger_check
+  scheduled_daily_tests scheduled_shipped_binaries scheduled_sp1_elf_smoke circleci_schedule_trigger_check \
+  --not scheduled_preimage_reproducibility scheduled_stale_check scheduled_heavy_fuzz_tests
 
 REPO="ethereum-optimism/other" run_scenario \
   "Scheduled: build_daily, outside the public repo" \
   "scheduled_pipeline" "" "" "build_daily" \
   '{}' \
-  scheduled_preimage_reproducibility scheduled_stale_check scheduled_heavy_fuzz_tests scheduled_daily_tests scheduled_sp1_elf_smoke \
-  --not circleci_schedule_trigger_check scheduled_shipped_binaries
+  scheduled_daily_tests scheduled_sp1_elf_smoke \
+  --not circleci_schedule_trigger_check scheduled_shipped_binaries scheduled_preimage_reproducibility scheduled_stale_check scheduled_heavy_fuzz_tests
 
 run_scenario \
   "Scheduled: build_weekly" \
