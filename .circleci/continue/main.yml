@@ -936,7 +936,7 @@ jobs:
   cannon-go-lint-and-test:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: xlarge.gen2
+    resource_class: celo-org/xlarge
     parameters:
       skip_slow_tests:
         type: boolean
@@ -997,7 +997,7 @@ jobs:
   contracts-bedrock-build:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: large.gen2
+    resource_class: celo-org/xlarge
     parameters:
       build_args:
         description: Forge build arguments
@@ -1140,7 +1140,7 @@ jobs:
   contracts-bedrock-tests:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/xlarge
     parameters:
       test_list:
         description: List of test files to run
@@ -1148,7 +1148,8 @@ jobs:
       test_timeout:
         description: Timeout for running tests
         type: string
-        default: 25m
+        # celo: 30m instead of 25m, celo-org/xlarge is smaller than upstream's 2xlarge.gen2
+        default: 30m
       test_profile:
         description: Profile to use for testing
         type: string
@@ -1246,7 +1247,7 @@ jobs:
   contracts-bedrock-heavy-fuzz-nightly:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - checkout-with-mise:
           checkout-method: full
@@ -1320,7 +1321,7 @@ jobs:
         default: ""
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - checkout-with-mise:
           enable-mise-cache: true
@@ -1569,7 +1570,7 @@ jobs:
   contracts-bedrock-checks-fast:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - checkout-with-mise:
           enable-mise-cache: true
@@ -1934,9 +1935,7 @@ jobs:
         default: 1
     docker:
       - image: <<parameters.image>>
-    # Trial one tier down; nproc-based test parallelism falls from 16 to 8 while -p=4
-    # stays fixed. Monitor the 16 GiB limit after a 24.1 GiB cross-branch peak.
-    resource_class: xlarge.gen2
+    resource_class: celo-org/2xlarge
     parallelism: <<parameters.parallelism>>
     steps:
       - checkout-with-mise:
@@ -2017,7 +2016,7 @@ jobs:
         default: 30m
     docker:
       - image: <<pipeline.parameters.c-rust_base_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - checkout-with-mise:
           checkout-method: blobless
@@ -2071,7 +2070,7 @@ jobs:
       resource_class:
         description: Machine resource class
         type: string
-        default: 2xlarge.gen2
+        default: celo-org/2xlarge
       no_output_timeout:
         description: Timeout for when CircleCI kills the job if there's no output
         type: string
@@ -2172,8 +2171,7 @@ jobs:
         default: true
     docker:
       - image: <<parameters.image>>
-    resource_class: <<parameters.resource_class>>
-    parallelism: <<parameters.parallelism>>
+    resource_class: celo-org/2xlarge
     steps:
       # apt-install needs the working tree, so it runs after checkout.
       - checkout-with-mise:
@@ -2362,7 +2360,7 @@ jobs:
     # use; a new tag needs its new digest too.
     docker:
       - image: returntocorp/semgrep:1.182.1@sha256:451b3d875c00dac7ed5db5293e584a07de11449a409c10b3c2d2652f429630b6
-    resource_class: xlarge.gen2
+    resource_class: celo-org/xlarge
     steps:
       - github-checkout: # no need to use mise here since the docker image contains the only dependency
           method: blobless
@@ -2490,7 +2488,7 @@ jobs:
   publish-contract-artifacts:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - gcp-cli/install
       - gcp-oidc-authenticate:
