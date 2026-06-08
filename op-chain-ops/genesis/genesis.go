@@ -38,6 +38,12 @@ func NewL2Genesis(config *DeployConfig, l1StartHeader *eth.BlockRef) (*opgenesis
 	if config.L2ChainID == opparams.OPMainnetChainID {
 		return nil, fmt.Errorf("%w: L2ChainID %d is reserved for OP Mainnet", ErrInvalidDeployConfig, opparams.OPMainnetChainID)
 	}
+	// Celo: chain ID 42220 is Celo Mainnet, whose genesis is its Cel2 migration and never built
+	// here. opparams.ChainConfig.GethChainConfig gives any chain ID 42220 Celo Mainnet's Berlin
+	// to Merge blocks at its migration block, so a genesis built here would lack London at genesis.
+	if config.L2ChainID == opparams.CeloMainnetChainID {
+		return nil, fmt.Errorf("%w: L2ChainID %d is reserved for Celo Mainnet", ErrInvalidDeployConfig, opparams.CeloMainnetChainID)
+	}
 
 	eip1559Denom := config.EIP1559Denominator
 	if eip1559Denom == 0 {
