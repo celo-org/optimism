@@ -23,6 +23,16 @@ const (
 	OPMainnetGenesisBlockNum = 105235063
 )
 
+// Celo: Celo Mainnet migrated to an OP Stack L2 from a Celo L1 whose fork history needs
+// special handling when building its config.
+const (
+	// CeloMainnetChainID is the chain ID of Celo Mainnet.
+	CeloMainnetChainID = 42220
+	// CeloMainnetGenesisBlockNum is the Cel2-migration block of Celo Mainnet, which it
+	// treats as its genesis block.
+	CeloMainnetGenesisBlockNum = 31056500
+)
+
 // OptimismConfig holds the OP-Stack-specific EIP-1559 parameters of a chain.
 //
 // The JSON field names mirror op-geth's params.OptimismConfig verbatim: the value
@@ -71,8 +81,9 @@ type ChainConfig struct {
 	LagoonTime   *uint64  `json:"lagoonTime,omitempty"`   // Lagoon switch time (nil = no fork, 0 = already on optimism lagoon)
 
 	// Celo
-	Cel2Time *uint64     `json:"cel2Time,omitempty"` // Cel2 switch time (nil = no fork, 0 = already on cel2)
-	Celo     *CeloConfig `json:"celo,omitempty"`
+	Cel2Time         *uint64     `json:"cel2Time,omitempty"`         // Cel2 switch time (nil = no fork, 0 = already on cel2)
+	GingerbreadBlock *big.Int    `json:"gingerbreadBlock,omitempty"` // Gingerbread switch block, a Celo L1 fork (nil = no fork, 0 = already activated)
+	Celo             *CeloConfig `json:"celo,omitempty"`
 }
 
 // ActivationTime returns the activation timestamp of the given timestamp-based

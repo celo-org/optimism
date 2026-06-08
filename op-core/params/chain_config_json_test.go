@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	gethparams "github.com/ethereum/go-ethereum/params"
+	gethsuperchain "github.com/ethereum/go-ethereum/superchain"
 	"github.com/google/go-cmp/cmp"
 	"github.com/stretchr/testify/require"
 
@@ -63,6 +64,7 @@ func jsonTestConfigs(t *testing.T, s forkstest.Schedule, celo bool) (*gethparams
 // setCeloTestFields sets the same Celo fields on an op-geth config and an op-core config.
 func setCeloTestFields(opGeth *gethparams.ChainConfig, cfg *ChainConfig) {
 	opGeth.Cel2Time, cfg.Cel2Time = ptr.New[uint64](1234), ptr.New[uint64](1234)
+	opGeth.GingerbreadBlock, cfg.GingerbreadBlock = big.NewInt(0), big.NewInt(0)
 	opGeth.Celo = &gethparams.CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000}
 	cfg.Celo = &CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000}
 }
@@ -320,4 +322,75 @@ func TestChainConfigJSONCelo(t *testing.T) {
 	require.Equal(t, cfg.Celo, decoded.Celo)
 
 	require.False(t, (&ChainConfig{}).IsCel2(0), "Cel2 must be inactive when unscheduled")
+}
+
+// TestChainConfigJSONCeloUnmarshalOpGeth decodes op-geth's encoding of a config with the
+// Celo fields set, Gingerbread active from genesis as Celo's op-geth sets it for registry
+// chains, and checks that the decoded config gives op-geth's config and encoding back.
+func TestChainConfigJSONCeloUnmarshalOpGeth(t *testing.T) {
+	opGeth, want := jsonTestConfigs(t, forkstest.Staggered(), true)
+	data, err := json.Marshal(opGeth)
+	require.NoError(t, err)
+	require.Contains(t, parseJSONObject(t, data), "gingerbreadBlock")
+
+	var got ChainConfig
+	require.NoError(t, json.Unmarshal(data, &got))
+	requireConfigEqual(t, want, &got)
+	require.Equal(t, got.GingerbreadBlock, got.GethChainConfig().GingerbreadBlock)
+
+	again, err := json.Marshal(&got)
+	require.NoError(t, err)
+	require.Equal(t, parseJSONObject(t, data), parseJSONObject(t, again))
+}
+
+// TestChainConfigJSONCeloMainnetOpGeth decodes the Celo Mainnet chain config that Celo's
+// op-geth builds from the registry, as an EL returns it from debug_chainConfig, and checks
+// that the decoded config encodes back to the same JSON. Its Ethereum fork blocks sit at
+// the migration block, so the decode holds only if op-core derives them for chain 42220.
+func TestChainConfigJSONCeloMainnetOpGeth(t *testing.T) {
+	zero := uint64(0)
+	isthmus := uint64(1752073200)
+	opGeth, err := gethparams.LoadOPStackChainConfig(&gethsuperchain.ChainConfig{
+		ChainID: CeloMainnetChainID,
+		Hardforks: gethsuperchain.HardforkConfig{
+			CanyonTime:   &zero,
+			DeltaTime:    &zero,
+			EcotoneTime:  &zero,
+			FjordTime:    &zero,
+			GraniteTime:  &zero,
+			HoloceneTime: &isthmus,
+			IsthmusTime:  &isthmus,
+			JovianTime:   ptr.New[uint64](1774958788),
+			Cel2Time:     ptr.New[uint64](1742957258),
+		},
+		Optimism: &gethsuperchain.OptimismConfig{EIP1559Elasticity: 5, EIP1559Denominator: 400, EIP1559DenominatorCanyon: ptr.New[uint64](400)},
+		Celo:     &gethsuperchain.CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000},
+	})
+	require.NoError(t, err)
+	require.False(t, opGeth.DAOForkSupport)
+	data, err := json.Marshal(opGeth)
+	require.NoError(t, err)
+
+	var got ChainConfig
+	require.NoError(t, json.Unmarshal(data, &got))
+	requireConfigEqual(t, &ChainConfig{
+		ChainID:          big.NewInt(CeloMainnetChainID),
+		Optimism:         &OptimismConfig{EIP1559Elasticity: 5, EIP1559Denominator: 400, EIP1559DenominatorCanyon: ptr.New[uint64](400)},
+		BedrockBlock:     big.NewInt(CeloMainnetGenesisBlockNum),
+		RegolithTime:     &zero,
+		CanyonTime:       &zero,
+		EcotoneTime:      &zero,
+		FjordTime:        &zero,
+		GraniteTime:      &zero,
+		HoloceneTime:     &isthmus,
+		IsthmusTime:      &isthmus,
+		JovianTime:       ptr.New[uint64](1774958788),
+		Cel2Time:         ptr.New[uint64](1742957258),
+		GingerbreadBlock: big.NewInt(21616000),
+		Celo:             &CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000},
+	}, &got)
+
+	again, err := json.Marshal(&got)
+	require.NoError(t, err)
+	require.Equal(t, parseJSONObject(t, data), parseJSONObject(t, again))
 }

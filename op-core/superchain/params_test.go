@@ -4,6 +4,7 @@ import (
 	"math/big"
 	"testing"
 
+	gethparams "github.com/ethereum/go-ethereum/params"
 	"github.com/stretchr/testify/require"
 
 	opparams "github.com/ethereum-optimism/optimism/op-core/params"
@@ -41,5 +42,32 @@ func TestOpChainConfig(t *testing.T) {
 		cfg := (&ChainConfig{ChainID: opparams.OPMainnetChainID}).OpChainConfig()
 		require.Equal(t, big.NewInt(opparams.OPMainnetGenesisBlockNum), cfg.BedrockBlock)
 		require.Nil(t, cfg.Optimism)
+	})
+
+	// Celo: the Cel2 time and the [celo] table reach the chain config and, through it, the
+	// go-ethereum config that Celo's op-geth runs.
+	t.Run("Celo Cel2 time and base fee floor", func(t *testing.T) {
+		cfg := (&ChainConfig{
+			ChainID:   1234,
+			Hardforks: HardforkConfig{Cel2Time: ptr.New(uint64(30))},
+			Celo:      &CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000},
+		}).OpChainConfig()
+		require.Equal(t, ptr.New(uint64(30)), cfg.Cel2Time)
+		require.Equal(t, &opparams.CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000}, cfg.Celo)
+		gethCfg := cfg.GethChainConfig()
+		require.Equal(t, ptr.New(uint64(30)), gethCfg.Cel2Time)
+		require.Equal(t, &gethparams.CeloConfig{EIP1559BaseFeeFloor: 25_000_000_000}, gethCfg.Celo)
+
+		plain := (&ChainConfig{ChainID: 1234}).OpChainConfig()
+		require.Nil(t, plain.Cel2Time, "a chain without cel2_time has no Cel2")
+		require.Nil(t, plain.Celo, "a chain without a [celo] table has no Celo config")
+		require.Equal(t, big.NewInt(0), plain.GingerbreadBlock, "Celo's op-geth activates Gingerbread at genesis on every registry chain")
+	})
+
+	// Celo: as Celo's op-geth builds Celo Mainnet's config from the registry.
+	t.Run("Celo Mainnet starts at its Cel2-migration block", func(t *testing.T) {
+		cfg := (&ChainConfig{ChainID: opparams.CeloMainnetChainID}).OpChainConfig()
+		require.Equal(t, big.NewInt(opparams.CeloMainnetGenesisBlockNum), cfg.BedrockBlock)
+		require.Equal(t, big.NewInt(21616000), cfg.GingerbreadBlock)
 	})
 }
