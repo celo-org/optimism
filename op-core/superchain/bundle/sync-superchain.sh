@@ -90,11 +90,12 @@ process_network_dir() {
     # Skip these chains:
     #   28882: Boba Sepolia
     #   288: Boba Mainnet
-    #   42220: Celo Mainnet. Non-standard genesis format (forked from Ethereum, then converted to L2).
+    # Celo: unlike upstream, Celo Mainnet (42220) is NOT skipped. op-node --network=celo-mainnet
+    # resolves through this bundle; the non-standard genesis only affects Chain.GenesisData()
+    # (used by the offline check-prestate tool), not the rollup-config path.
     if [[ -z "$chain_id" ||
       "$chain_id" -eq 28882 ||
-      "$chain_id" -eq 288 ||
-      "$chain_id" -eq 42220 ]]; then
+      "$chain_id" -eq 288 ]]; then
       echo "Skipping $network_name/$chain_name ($chain_id)"
       rm "$toml_file"
       rm -f "genesis/$network_name/$chain_name.json.zst"

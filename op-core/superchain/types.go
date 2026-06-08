@@ -72,7 +72,8 @@ type HardforkConfig struct {
 	PectraBlobScheduleTime *uint64 `toml:"pectra_blob_schedule_time,omitempty"`
 
 	// Celo
-	Cel2Time *uint64 `toml:"cel2_time,omitempty"`
+	Cel2Time     *uint64 `toml:"cel2_time,omitempty"`
+	EspressoTime *uint64 `toml:"espresso_time,omitempty"`
 }
 
 // CeloConfig models the [celo] table in celo's superchain-registry fork.
@@ -149,4 +150,7 @@ type AddressesConfig struct {
 	PermissionedDisputeGame           *common.Address `toml:"PermissionedDisputeGame,omitempty" json:"PermissionedDisputeGame,omitempty"`
 	PreimageOracle                    *common.Address `toml:"PreimageOracle,omitempty" json:"PreimageOracle,omitempty"`
 	DAChallengeAddress                *common.Address `toml:"DAChallengeAddress,omitempty" json:"DAChallengeAddress,omitempty"`
+	// BatchAuthenticator is the L1 BatchAuthenticator contract used by celo's Espresso
+	// integration; only set on chains with espresso_time scheduled.
+	BatchAuthenticator *common.Address `toml:"BatchAuthenticator,omitempty" json:"BatchAuthenticator,omitempty"`
 }
