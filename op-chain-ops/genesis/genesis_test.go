@@ -76,6 +76,15 @@ func TestNewL2GenesisRefusesOPMainnetChainID(t *testing.T) {
 	require.ErrorContains(t, err, "reserved for OP Mainnet")
 }
 
+// Celo: chain ID 42220 is Celo Mainnet, whose genesis is its Cel2 migration.
+func TestNewL2GenesisRefusesCeloMainnetChainID(t *testing.T) {
+	config := testDeployConfig(t)
+	config.L2ChainID = opparams.CeloMainnetChainID
+	_, err := NewL2Genesis(config, &eth.BlockRef{Time: 1_700_000_000})
+	require.ErrorIs(t, err, ErrInvalidDeployConfig)
+	require.ErrorContains(t, err, "reserved for Celo Mainnet")
+}
+
 func testDeployConfig(t *testing.T) *DeployConfig {
 	data, err := os.ReadFile("testdata/test-deploy-config-full.json")
 	require.NoError(t, err)

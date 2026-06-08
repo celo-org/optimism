@@ -34,7 +34,8 @@ type chainConfigJSON struct {
 	LagoonTime   *uint64  `json:"lagoonTime,omitempty"`
 
 	// Celo
-	Cel2Time *uint64 `json:"cel2Time,omitempty"`
+	Cel2Time         *uint64  `json:"cel2Time,omitempty"`
+	GingerbreadBlock *big.Int `json:"gingerbreadBlock,omitempty"`
 
 	Optimism *OptimismConfig `json:"optimism,omitempty"`
 
@@ -62,8 +63,9 @@ func (c ChainConfig) MarshalJSON() ([]byte, error) {
 		LagoonTime:   c.LagoonTime,
 		Optimism:     c.Optimism,
 		// Celo
-		Cel2Time: c.Cel2Time,
-		Celo:     c.Celo,
+		Cel2Time:         c.Cel2Time,
+		GingerbreadBlock: c.GingerbreadBlock,
+		Celo:             c.Celo,
 	})
 }
 
@@ -92,8 +94,9 @@ func (c *ChainConfig) UnmarshalJSON(input []byte) error {
 		KarstTime:    dec.KarstTime,
 		LagoonTime:   dec.LagoonTime,
 		// Celo
-		Cel2Time: dec.Cel2Time,
-		Celo:     dec.Celo,
+		Cel2Time:         dec.Cel2Time,
+		GingerbreadBlock: dec.GingerbreadBlock,
+		Celo:             dec.Celo,
 	}
 	if err := checkEthereumSchedule(dec.ChainConfig, out.GethChainConfig()); err != nil {
 		return err
