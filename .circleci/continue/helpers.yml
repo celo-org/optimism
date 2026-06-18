@@ -6,13 +6,16 @@ commands:
   # Jobs that run op-deployer from the checkout (op-e2e, sysgo, kona proof tests) need these
   # submodules; the embedded bundle has its own lib/. Top-level submodules only, so no --recursive,
   # and no history: forge reads only the sources.
+  # celo: the Espresso contracts import from a submodule nested in espresso-tee-contracts, so
+  # that one is checked out too.
   checkout-contracts-lib:
     steps:
       - run:
           name: Check out the contracts-bedrock lib submodules
           command: |
             attempt=1
-            until git submodule update --init --depth 1 --single-branch --force -j 8 -- packages/contracts-bedrock/lib; do
+            until git submodule update --init --depth 1 --single-branch --force -j 8 -- packages/contracts-bedrock/lib \
+              && git -C packages/contracts-bedrock/lib/espresso-tee-contracts submodule update --init --depth 1 --single-branch --force -- lib/aws-nitro-enclave-attestation; do
               [ "$attempt" -ge 3 ] && exit 1
               attempt=$((attempt+1))
               echo "submodule update failed; attempt $attempt/3 in 5s" >&2

@@ -1959,6 +1959,11 @@ jobs:
             # needs libclang, absent from this image) or a stray local binary.
             echo "export RUST_BINARY_PATH_OP_RETH_TEST_ENGINE=$ROOT_DIR/rust/target/release/op-reth-test-engine" >> "$BASH_ENV"
             echo "export REQUIRE_RUST_ENGINE=1" >> "$BASH_ENV"
+      # Pin the solc set to match contracts-bedrock-build. op-deployer tests run
+      # `forge script` against the embedded artifact bundle; if forge auto-detects a
+      # newer solc than the bundle was built with (floating ^0.8.0 pragmas), it
+      # recompiles and breaks the "must not recompile" assertions.
+      - install-solc-compilers
       - go-restore-cache:
           namespace: go-tests
       - run:
@@ -2025,6 +2030,10 @@ jobs:
       - attach_workspace:
           at: .
       - checkout-contracts-lib
+      # celo: the Espresso contracts and their libraries have floating pragmas. Without the solc
+      # versions the artifacts were built with, forge resolves them to the newest release,
+      # recompiles, and op-deployer refuses the stale compile cache.
+      - install-solc-compilers
       - go-restore-cache:
           namespace: go-actions-tests
       - run:
@@ -2094,6 +2103,8 @@ jobs:
       - attach_workspace:
           at: .
       - checkout-contracts-lib
+      # celo: forge needs the solc versions the artifacts were built with (see go-actions-tests).
+      - install-solc-compilers
       - go-restore-cache:
           namespace: go-tests-with-fault-proof-deps
       # Build the superchain-configs.zip op-e2e/faultproofs //go:embeds (no prep-superchain job here).
@@ -2194,6 +2205,10 @@ jobs:
       - attach_workspace:
           at: .
       - checkout-contracts-lib
+      # celo: the Espresso contracts and their libraries have floating pragmas. Without the solc
+      # versions the artifacts were built with, forge resolves them to the newest release,
+      # recompiles, and op-deployer refuses the stale compile cache.
+      - install-solc-compilers
       - run:
           name: Configure Rust binary paths (sysgo)
           command: |
