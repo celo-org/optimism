@@ -164,6 +164,11 @@ type BatchSubmitter struct {
 	espressoStreamerMutex sync.Mutex
 	espressoClearEpoch    uint64 // bumped by every clearState; invalidates stale loading snapshots
 
+	// batchAuthEnforced memoizes the first time derive.IsEspressoAuthEnforced was
+	// observed true at the L1 tip; enforcement is monotone in time, so once set the
+	// publish gate skips the per-tick tip fetch (see isBatchAuthEnforcedAtTip).
+	batchAuthEnforced atomic.Bool
+
 	// batchAuth is the binding to the BatchAuthenticator contract, shared by
 	// registerBatcher, resolveTEEVerifierAddress, the checkBatcherActive gate
 	// and the auth send paths, which build their transactions through it. Nil
