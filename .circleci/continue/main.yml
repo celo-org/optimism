@@ -2752,20 +2752,22 @@ workflows:
           context:
             - circleci-repo-readonly-authenticated-github-token
             - sccache-gcs-optimism
-      - rust-build-sp1-super-range-executor:
-          name: rust-sp1-super-range-executor
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - sccache-gcs-optimism
+      # celo: disable rust-sp1-super-range-executor — its only consumers are the acceptance-test variants disabled below.
+      # - rust-build-sp1-super-range-executor:
+      #     name: rust-sp1-super-range-executor
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - sccache-gcs-optimism
       # Gates compilation of the SP1 test guest ELFs. The acceptance tests
       # no longer consume this job's workspace (they run with stub prestate
       # artifacts against the mock verifier), so it is required directly by
       # ci-gate rather than through them.
-      - kona-build-sp1-elfs:
-          features: test-config-fallback
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - sccache-gcs-optimism
+      # celo: disable kona-build-sp1-elfs — Celo proves with op-succinct from celo-kona, not upstream's SP1 programs.
+      # - kona-build-sp1-elfs:
+      #     features: test-config-fallback
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - sccache-gcs-optimism
       - go-binaries-for-sysgo:
           requires:
             - prep-go-modules
@@ -2834,7 +2836,8 @@ workflows:
             - go-actions-tests: terminal
             # - memory-all-opn-op-reth-fusaka: terminal
             # - memory-all-kona-op-reth-fusaka: terminal
-            - kona-build-sp1-elfs: terminal
+            # celo: disable kona-build-sp1-elfs — job removed above.
+            # - kona-build-sp1-elfs: terminal
             # Go test/lint jobs previously fanned in via the bedrock-go-tests helper.
             # celo: disable cannon-go-lint-and-test — job removed above.
             # - cannon-go-lint-and-test: terminal
@@ -3041,7 +3044,9 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
 
   circleci-schedule-trigger-check-workflow:
-    when: << pipeline.parameters.c-run_circleci_schedule_trigger_check >>
+    # celo disable unwanted jobs/workflows: celo-org/optimism has no scheduled pipelines
+    when: false
+    # when: << pipeline.parameters.c-run_circleci_schedule_trigger_check >>
     jobs:
       - circleci-schedule-trigger-check:
           context:
@@ -3223,9 +3228,11 @@ workflows:
               features: &features_matrix
                 - main
                 - CUSTOM_GAS_TOKEN
-                - INTEROP
-                - BRIDGE_HOOK
-                - OP_PRIVATE
+                # celo: disable the variants for features Celo doesn't use: interop,
+                # the bridge hook (unsupported with a custom gas token) and OP Private.
+                # - INTEROP
+                # - BRIDGE_HOOK
+                # - OP_PRIVATE
           context:
             - circleci-repo-readonly-authenticated-github-token
             - slack
@@ -3369,9 +3376,10 @@ workflows:
           requires:
             - contracts-bedrock-tests main: terminal
             - contracts-bedrock-tests CUSTOM_GAS_TOKEN: terminal
-            - contracts-bedrock-tests INTEROP: terminal
-            - contracts-bedrock-tests BRIDGE_HOOK: terminal
-            - contracts-bedrock-tests OP_PRIVATE: terminal
+            # celo: disable the interop, bridge hook and OP Private variants — removed above.
+            # - contracts-bedrock-tests INTEROP: terminal
+            # - contracts-bedrock-tests BRIDGE_HOOK: terminal
+            # - contracts-bedrock-tests OP_PRIVATE: terminal
             # - contracts-bedrock-tests-heavy-fuzz-modified main: terminal
             # - contracts-bedrock-tests-heavy-fuzz-modified CUSTOM_GAS_TOKEN: terminal
             # - contracts-bedrock-tests-heavy-fuzz-modified INTEROP: terminal
