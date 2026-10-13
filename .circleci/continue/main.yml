@@ -2782,6 +2782,32 @@ workflows:
             - prep-go-modules
           context:
             - circleci-repo-readonly-authenticated-github-token
+      # celo: run the acceptance tests on op-node + op-geth. celo-org/op-geth is the only
+      # L2 EL this repo builds with Celo's changes, so this variant is the one that
+      # exercises them (e.g. base-fee routing to the FeeHandler). The devstack skips
+      # every chain that schedules Karst when the EL is op-geth, so only tests that pin
+      # a fork up to Jovian run here; the rest report as skipped.
+      # It consumes the binaries of the two Rust build jobs, so its image must be the one
+      # that built them.
+      # IN-MEMORY - op-node/op-geth
+      - op-acceptance-tests:
+          name: memory-all-opn-op-geth
+          image: <<pipeline.parameters.c-rust_base_image>>
+          l2_el_kind: op-geth
+          acceptance_test_jobs: "8"
+          no_output_timeout: 120m
+          context:
+            - circleci-repo-readonly-authenticated-github-token
+            - slack
+          requires:
+            - contracts-bedrock-build
+            - cannon-prestate
+            - rust-kona-binaries
+            - rust-op-reth-binary
+            - go-binaries-for-sysgo
+            - prep-go-modules
+            # for the gitignored superchain-configs.zip op-acceptance-tests //go:embeds
+            - prep-superchain
       # Both run on the job's default 2xlarge.gen2 (16 vCPU / 32 GiB). op-node's peak RAM matches
       # kona's: under 22 GiB in 99% of runs from September to November. If the Memory summary
       # step shows OOM kills, give op-node resource_class: 2xlarge+.gen2 (20 vCPU / 40 GiB).
@@ -2843,6 +2869,7 @@ workflows:
             - semgrep-test: terminal
             - go-tests: terminal
             - go-actions-tests: terminal
+            - memory-all-opn-op-geth: terminal
             # - memory-all-opn-op-reth-fusaka: terminal
             # - memory-all-kona-op-reth-fusaka: terminal
             # celo: disable kona-build-sp1-elfs — job removed above.
