@@ -49,7 +49,9 @@ else
   # Non-PR/manual branch jobs do not have a reliable source for the true base.
   # Use the repository default branch instead of CIRCLE_BRANCH so diff-based
   # checks cannot accidentally compare a branch against itself.
-  TARGET_BRANCH="develop"
+  # celo: the default branch is the current celo-rebase-XX branch; origin/develop is a stale
+  # mirror here. Bump this on every rebase.
+  TARGET_BRANCH="celo-rebase-20"
 fi
 
 echo "Resolved TARGET_BRANCH=$TARGET_BRANCH" >&2

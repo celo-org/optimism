@@ -2361,7 +2361,9 @@ jobs:
     parameters:
       diff_branch:
         type: string
-        default: develop
+        # celo: the remote-tracking ref, because a clone only creates a local branch for the
+        # repository's default branch and semgrep fails on a baseline it cannot resolve.
+        default: origin/celo-rebase-20
       scan_command:
         type: string
         default: semgrep ci --timeout=100
@@ -2382,7 +2384,11 @@ jobs:
           method: blobless
       - unless:
           condition:
-            equal: ["develop", << pipeline.git.branch >>]
+            # celo: pushes to a celo-rebase-XX base branch have no diff against their baseline, so
+            # they get the full scan upstream runs on develop.
+            matches:
+              pattern: "^(develop|celo-rebase-[0-9]+)$"
+              value: << pipeline.git.branch >>
           steps:
             - run:
                 # Scan changed files in PRs, block on new issues only (existing issues ignored)
