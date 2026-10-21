@@ -355,6 +355,7 @@ func (c *derivationCheckL1Client) HeaderByNumber(ctx context.Context, number *bi
 	return c.l1HeaderFetcher.HeaderByNumber(ctx, number)
 }
 
+// Signing must receive a bounded context after the block passes derivation checks.
 func TestQueueBlockToEspressoSigningContext(t *testing.T) {
 	testEspressoCallContexts(t, func(t *testing.T, ctx context.Context, timeout time.Duration, calls chan context.Context) func(error) {
 		batcher, _ := setup(t, nil)

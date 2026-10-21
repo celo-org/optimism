@@ -157,6 +157,7 @@ func newEspressoLoadingTest(t *testing.T) (*BatchSubmitter, *loadingTestStreamer
 func newEspressoLoadingTestBatcher(t *testing.T) (*BatchSubmitter, *mockL2EndpointProvider, *eth.SyncStatus) {
 	t.Helper()
 	batcher, endpoints := setup(t, nil)
+	origin := configureMiniBlockDerivation(t, batcher)
 	batcher.Config.NetworkTimeout = time.Second
 	batcher.Config.Espresso.PollInterval = time.Millisecond
 	status := &eth.SyncStatus{
@@ -165,7 +166,7 @@ func newEspressoLoadingTestBatcher(t *testing.T) (*BatchSubmitter, *mockL2Endpoi
 		LocalSafeL2: eth.L2BlockRef{
 			Number:   10,
 			Hash:     common.Hash{10},
-			L1Origin: batcher.RollupConfig.Genesis.L1,
+			L1Origin: origin,
 		},
 		UnsafeL2: eth.L2BlockRef{Number: 12, Hash: common.Hash{12}},
 	}

@@ -11,12 +11,13 @@ import (
 	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
 	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum-optimism/optimism/op-service/log"
+	"github.com/ethereum/go-ethereum/trie"
 	"github.com/stretchr/testify/require"
 )
 
@@ -257,8 +258,7 @@ func TestCheckDerivationRules(t *testing.T) {
 }
 
 func requireRejected(t *testing.T, err error) {
-	var rejected *ErrBatchRejected
-	require.ErrorAs(t, err, &rejected)
+	require.ErrorIs(t, err, errBatchRejected)
 }
 
 // A streamed batch is checked on top of the last block in the channel manager,
@@ -289,4 +289,23 @@ func TestEspressoBatchParent(t *testing.T) {
 	want, err := derive.L2BlockToBlockRef(defaultTestRollupConfig, b11)
 	require.NoError(t, err)
 	require.Equal(t, want, parent)
+}
+
+// configureMiniBlockDerivation supplies the canonical L1 origin encoded by the
+// minimal L2 block builders, so loading and queue tests reach their intended boundary.
+func configureMiniBlockDerivation(t *testing.T, batcher *BatchSubmitter) eth.BlockID {
+	t.Helper()
+	cfg := *batcher.RollupConfig
+	cfg.SeqWindowSize = 10
+	batcher.RollupConfig = &cfg
+	const originNumber = 100
+	header := types.NewBlock(&types.Header{
+		BaseFee:    big.NewInt(10),
+		Difficulty: common.Big0,
+		Number:     big.NewInt(originNumber),
+	}, nil, nil, trie.NewStackTrie(nil), types.DefaultBlockConfig).Header()
+	l1 := &fakeL1{headers: make([]*types.Header, originNumber+1)}
+	l1.headers[originNumber] = header
+	batcher.L1Client = &derivationCheckL1Client{l1HeaderFetcher: l1}
+	return eth.HeaderBlockID(header)
 }
