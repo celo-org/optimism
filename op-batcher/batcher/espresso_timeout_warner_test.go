@@ -22,6 +22,7 @@ func newCapturingTimeoutWarner(t *testing.T) (*espressoTimeoutWarner, *testlog.C
 	return newEspressoTimeoutWarner(logger, "test op", time.Second), logs
 }
 
+// Only requests that fail after their own deadline should emit timeout warnings.
 func TestEspressoTimeoutWarnerClassification(t *testing.T) {
 	expired, cancelExpired := context.WithTimeout(context.Background(), 0)
 	defer cancelExpired()
@@ -62,6 +63,7 @@ func TestEspressoTimeoutWarnerClassification(t *testing.T) {
 	}
 }
 
+// Concurrent timeouts share one warning interval and retain an accurate timeout count.
 func TestEspressoTimeoutWarnerRateLimitsConcurrentWorkers(t *testing.T) {
 	w, logs := newCapturingTimeoutWarner(t)
 	expired, cancel := context.WithTimeout(context.Background(), 0)
@@ -81,7 +83,8 @@ func TestEspressoTimeoutWarnerRateLimitsConcurrentWorkers(t *testing.T) {
 	logs.RequireMessageContainedOnce(t, timeoutWarning)
 
 	// The next warning reports the timeouts suppressed since the previous one,
-	// so together the two warnings account for every timeout.
+	// so together the two warnings account for every timeout. A zero Sometimes
+	// runs its first Do, allowing exactly one more warning.
 	w.limiter = rate.Sometimes{}
 	w.check(context.Background(), expired, context.DeadlineExceeded)
 	recs := logs.FindLogs(testlog.NewMessageContainsFilter(timeoutWarning))
@@ -89,6 +92,7 @@ func TestEspressoTimeoutWarnerRateLimitsConcurrentWorkers(t *testing.T) {
 	require.EqualValues(t, workers+1, recs[0].AttrValue("timeouts").(int64)+recs[1].AttrValue("timeouts").(int64))
 }
 
+// Both submit and receipt requests warn on timeout while cancellation stops receipt retries.
 func TestEspressoRequestsWarnOnTimeout(t *testing.T) {
 	newSubmitter := func(t *testing.T) (*espressoTransactionSubmitter, chan context.Context, *testlog.CapturingHandler) {
 		logger, logs := testlog.CaptureLogger(t, slog.LevelWarn)
