@@ -1,0 +1,16 @@
+{
+  "chainId": 33362320,
+  "blockHash": "0x416385c6dcc94ea3ac331e2a46ef86eb05ff85b7ae3b57a05b0f618f1489e1b9",
+  "blockNumber": 4656529,
+  "networkConfig": {
+    "l1Bridge": "0x9be38ac012783d24c887ed1e36dcbcc02a76a247",
+    "l1Token": "0xd5d457bae5370a625e3ffaafa9300070cf236072",
+    "owner": "0x6865c71c93799e9156f01acce806fbdf5ab065f7",
+    "vaultRecipient": "0x6865c71c93799e9156f01acce806fbdf5ab065f7",
+    "vaultMinWithdrawalAmount": 10000000000000000000,
+    "vaultWithdrawalNetwork": 1,
+    "gasPayingTokenName": "Celo",
+    "gasPayingTokenSymbol": "CELO"
+  },
+  "bundleSha256": "4ff83941331f389dc57fe024f064f01e3bf140e3136485d573e982fcc826dc7b"
+}

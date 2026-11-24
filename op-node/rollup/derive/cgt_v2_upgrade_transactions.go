@@ -37,7 +37,11 @@ var cgtV2Networks = map[uint64]cgtV2NetworkParams{
 	params.CeloMainnetChainID: {bridge: cgtV2TemporaryL1Bridge, totalSupply: cgtV2TotalSupply, bundle: cgtV2MainnetBundle},
 	params.CeloSepoliaChainID: {bridge: cgtV2TemporaryL1Bridge, totalSupply: cgtV2TotalSupply, bundle: cgtV2SepoliaBundle},
 	params.CeloChaosChainID:   {bridge: cgtV2TemporaryL1Bridge, totalSupply: cgtV2TotalSupply, bundle: cgtV2ChaosBundle},
+	cgtV2HavocChainID:         {bridge: common.HexToAddress("0x9BE38ac012783d24c887Ed1e36DcbCc02a76A247"), totalSupply: cgtV2TotalSupply, bundle: cgtV2HavocBundle},
 }
+
+// Havoc execution chain ID.
+const cgtV2HavocChainID uint64 = 33_362_320
 
 // Synthetic profile matching the frozen contract/NUT fixtures, not a production default.
 const cgtV2FixtureChainID uint64 = 1337
@@ -66,7 +70,7 @@ func (p cgtV2NetworkParams) reserveSeed(migratedAmount *big.Int) (*big.Int, bool
 	return supply.Sub(supply, migratedAmount), true
 }
 
-// Synthetic chain 1337 only. Production NUT bundles remain unresolved.
+// Synthetic chain 1337 only.
 // Provenance and cross-client vectors are stored beside this fixture.
 //
 //go:embed testdata/cgtv2/cgtv2-fixture-nut-bundle.json
@@ -80,6 +84,9 @@ var cgtV2SepoliaBundle []byte
 
 //go:embed upgrades/cgtv2/chaos.json
 var cgtV2ChaosBundle []byte
+
+//go:embed upgrades/cgtv2/havoc.json
+var cgtV2HavocBundle []byte
 
 var cgtV2Intents = [...]string{
 	"L1BlockCGT deployment",

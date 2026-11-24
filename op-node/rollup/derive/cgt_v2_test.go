@@ -183,6 +183,37 @@ func TestCgtV2RetryArtifactMismatchIsCritical(t *testing.T) {
 	require.ErrorContains(t, err, "local CGTv2 retry artifact does not match protocol hash")
 }
 
+func TestCgtV2HavocUsesDeployedBridgeAndBundle(t *testing.T) {
+	cfg := cgtTestConfig()
+	cfg.L2ChainID = new(big.Int).SetUint64(cgtV2HavocChainID)
+
+	upgrades, err := cgtV2UpgradeTransactionsFromReceipts(cfg, cgtSeededReceipts())
+	require.NoError(t, err)
+	require.Empty(t, upgrades)
+
+	bridge := common.HexToAddress("0x9BE38ac012783d24c887Ed1e36DcbCc02a76A247")
+	migratedAmount, ok := new(big.Int).SetString("999991000000000000000000000", 10)
+	require.True(t, ok)
+	escrow := cgtEscrowLog(bridge, cfg.DepositContractAddress, 0)
+	escrow.Data = common.BigToHash(migratedAmount).Bytes()
+	receipts := optypes.FromGethReceipts(types.Receipts{{Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{escrow}}})
+	upgrades, err = cgtV2UpgradeTransactionsFromReceipts(cfg, receipts)
+	require.NoError(t, err)
+	require.Len(t, upgrades, len(cgtV2Intents)+1)
+	static, err := rlp.EncodeToBytes(upgrades[:len(upgrades)-1])
+	require.NoError(t, err)
+	require.Equal(t, common.HexToHash("0x6ce95d0150f50b5aba3dff225c7b0e9582acf194400ee95752f68358b5474226"), crypto.Keccak256Hash(static))
+
+	gas, err := CgtV2UpgradeGas(cfg.L2ChainID)
+	require.NoError(t, err)
+	require.EqualValues(t, 47_100_000, gas)
+	funding, err := optypes.UnmarshalDepositTx(upgrades[len(upgrades)-1])
+	require.NoError(t, err)
+	reserve := new(big.Int).Mul(big.NewInt(9_000), big.NewInt(params.Ether))
+	require.Equal(t, reserve, funding.Mint)
+	require.Equal(t, reserve, funding.Value)
+}
+
 func TestCgtV2AttributesBuilderWiring(t *testing.T) {
 	receipts := cgtSeededReceipts()
 	header, parent, origin := cgtTestOrigin(t, receipts)
