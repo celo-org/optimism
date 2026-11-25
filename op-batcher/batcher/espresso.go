@@ -240,6 +240,17 @@ func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOpti
 	}
 }
 
+// errMismatchedReceipt marks a receipt whose transaction does not match the
+// submitted commitment. It is ephemeral so verification keeps polling and the
+// usual windows decide when to resubmit.
+var errMismatchedReceipt = fmt.Errorf("%w: receipt transaction does not match submitted commitment", espressoClient.ErrEphemeral)
+
+// hashMatchesCommitment reports whether an Espresso transaction hash, as
+// returned by a node, encodes the given locally computed commitment.
+func hashMatchesCommitment(hash *espressoCommon.TaggedBase64, commitment espressoCommon.Commitment) bool {
+	return hash != nil && hash.Tag() == "TX" && bytes.Equal(hash.Value(), commitment[:])
+}
+
 // ErrTooManyInFlightRequests is returned when the maximum number of in-flight
 // transactions is already running, so a new one cannot be started right now.
 type ErrTooManyInFlightRequests struct {
@@ -344,6 +355,7 @@ func (s *espressoTransactionSubmitter) submitAndConfirm(ctx context.Context, tx 
 // backoff. Permanent errors end this transaction, preserving the existing policy.
 func (s *espressoTransactionSubmitter) submitToEspresso(ctx context.Context, tx *espressoCommon.Transaction) (*espressoCommon.TaggedBase64, bool) {
 	backoff := retry.Exponential()
+	txCommitment := tx.Commit()
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
 			return nil, false
@@ -355,6 +367,13 @@ func (s *espressoTransactionSubmitter) submitToEspresso(ctx context.Context, tx 
 		s.logEspressoRequestError("submit", err)
 		switch evaluateSubmission(err) {
 		case Handle:
+			// Only accept a hash that matches the locally computed commitment;
+			// otherwise back off and resubmit rather than verify the wrong hash.
+			if !hashMatchesCommitment(hash, txCommitment) {
+				expectedHash, _ := tagged_base64.New("TX", txCommitment[:])
+				s.logger.Error("Espresso returned mismatched transaction hash", "expected", expectedHash, "got", hash)
+				break
+			}
 			s.logger.Info("Submitted transaction to Espresso", "hash", hash)
 			return hash, true
 		case Skip:
@@ -429,11 +448,19 @@ func (s *espressoTransactionSubmitter) confirmReceipt(ctx context.Context, hash 
 			startHeight = s.latestBlockHeight.Load()
 		}
 		callCtx, cancel := context.WithTimeout(ctx, s.networkTimeout)
-		_, err := s.espresso.FetchTransactionByHash(callCtx, hash)
+		res, err := s.espresso.FetchTransactionByHash(callCtx, hash)
 		cancel()
 		<-s.verifySlots
 		if ctx.Err() != nil {
 			return verifyAbort
+		}
+		if err == nil {
+			// Do not trust the node's receipt alone: the returned transaction must
+			// match the commitment we submitted. A mismatch counts as not yet found.
+			if !hashMatchesCommitment(hash, res.Transaction.Commit()) {
+				s.logger.Error("Espresso returned mismatched transaction", "hash", hash)
+				err = errMismatchedReceipt
+			}
 		}
 		s.logEspressoRequestError("verify", err)
 		currentHeight := s.latestBlockHeight.Load()

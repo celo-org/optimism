@@ -204,7 +204,7 @@ func (c *observedEspressoSubmissionClient) SubmitTransaction(ctx context.Context
 }
 
 func TestInitEspressoSubmissionTimeoutAndRecovery(t *testing.T) {
-	expectedHash, err := taggedbase64.New("TX", []byte("second job"))
+	expectedHash, err := espressoTestHash(espressoCommon.Transaction{})
 	require.NoError(t, err)
 	serverRecovered := make(chan struct{})
 	requestReceived := make(chan struct{}, 1)
