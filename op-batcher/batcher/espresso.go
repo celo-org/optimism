@@ -69,6 +69,7 @@ type espressoTransactionSubmitter struct {
 	verifyReceiptMaxBlocks     uint64
 	verifyReceiptSafetyTimeout time.Duration
 	verifyReceiptRetryDelay    time.Duration
+	heightPollInterval         time.Duration
 	maxInFlight                int
 	clock                      clock.Clock
 	submitSlots                chan struct{}
@@ -87,17 +88,18 @@ type espressoSubmissionClient interface {
 // EspressoTransactionSubmitter. It contains the configurable details for
 // creating the EspressoTransactionSubmitter.
 type EspressoTransactionSubmitterConfig struct {
-	Ctx                        context.Context
-	Logger                     log.Logger
-	Metrics                    metrics.Metricer
-	EspressoSubmissionClient   espressoSubmissionClient
-	NetworkTimeout             time.Duration
-	Wg                         *sync.WaitGroup
-	VerifyReceiptMaxBlocks     uint64
-	VerifyReceiptSafetyTimeout time.Duration
-	VerifyReceiptRetryDelay    time.Duration
-	MaxInFlightJobs            int
-	Clock                      clock.Clock
+	Ctx                             context.Context
+	Logger                          log.Logger
+	Metrics                         metrics.Metricer
+	EspressoSubmissionClient        espressoSubmissionClient
+	NetworkTimeout                  time.Duration
+	Wg                              *sync.WaitGroup
+	VerifyReceiptMaxBlocks          uint64
+	VerifyReceiptSafetyTimeout      time.Duration
+	VerifyReceiptRetryDelay         time.Duration
+	VerifyReceiptHeightPollInterval time.Duration
+	MaxInFlightJobs                 int
+	Clock                           clock.Clock
 }
 
 // EspressoTransactionSubmitterOption is a function that can be used to
@@ -176,6 +178,15 @@ func WithVerifyReceiptRetryDelay(d time.Duration) EspressoTransactionSubmitterOp
 	}
 }
 
+// WithVerifyReceiptHeightPollInterval sets how often the block-height tracker
+// queries HotShot. It is independent of the receipt retry delay because the
+// height only needs to be fresh at HotShot block granularity.
+func WithVerifyReceiptHeightPollInterval(d time.Duration) EspressoTransactionSubmitterOption {
+	return func(config *EspressoTransactionSubmitterConfig) {
+		config.VerifyReceiptHeightPollInterval = d
+	}
+}
+
 // NewEspressoTransactionSubmitter creates a new EspressoTransactionSubmitter
 // throttle with the given context and espresso client.  It will create a new
 // transaction submitter with some default options, and apply those options to
@@ -186,14 +197,15 @@ func WithVerifyReceiptRetryDelay(d time.Duration) EspressoTransactionSubmitterOp
 // tracker, after which transactions can be submitted via SubmitTransaction.
 func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOption) *espressoTransactionSubmitter {
 	config := EspressoTransactionSubmitterConfig{
-		Ctx:                        context.Background(),
-		NetworkTimeout:             10 * time.Second,
-		Wg:                         new(sync.WaitGroup),
-		VerifyReceiptMaxBlocks:     espresso.DefaultVerifyReceiptMaxBlocks,
-		VerifyReceiptSafetyTimeout: espresso.DefaultVerifyReceiptSafetyTimeout,
-		VerifyReceiptRetryDelay:    espresso.DefaultVerifyReceiptRetryDelay,
-		MaxInFlightJobs:            espresso.DefaultMaxInFlightRequestsToEspresso,
-		Clock:                      clock.SystemClock,
+		Ctx:                             context.Background(),
+		NetworkTimeout:                  10 * time.Second,
+		Wg:                              new(sync.WaitGroup),
+		VerifyReceiptMaxBlocks:          espresso.DefaultVerifyReceiptMaxBlocks,
+		VerifyReceiptSafetyTimeout:      espresso.DefaultVerifyReceiptSafetyTimeout,
+		VerifyReceiptRetryDelay:         espresso.DefaultVerifyReceiptRetryDelay,
+		VerifyReceiptHeightPollInterval: espresso.DefaultVerifyReceiptHeightPollInterval,
+		MaxInFlightJobs:                 espresso.DefaultMaxInFlightRequestsToEspresso,
+		Clock:                           clock.SystemClock,
 	}
 
 	for _, option := range options {
@@ -209,6 +221,9 @@ func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOpti
 	}
 	if config.Clock == nil || config.VerifyReceiptRetryDelay <= 0 {
 		panic("Espresso clock and positive receipt retry delay are required")
+	}
+	if config.VerifyReceiptHeightPollInterval <= 0 {
+		panic("Espresso block-height poll interval must be positive")
 	}
 
 	if config.Logger == nil {
@@ -232,6 +247,7 @@ func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOpti
 		verifyReceiptMaxBlocks:     config.VerifyReceiptMaxBlocks,
 		verifyReceiptSafetyTimeout: config.VerifyReceiptSafetyTimeout,
 		verifyReceiptRetryDelay:    config.VerifyReceiptRetryDelay,
+		heightPollInterval:         config.VerifyReceiptHeightPollInterval,
 		maxInFlight:                config.MaxInFlightJobs,
 		clock:                      config.Clock,
 		submitSlots:                make(chan struct{}, espressoWorkerConcurrency),
@@ -546,7 +562,7 @@ func (s *espressoTransactionSubmitter) trackBlockHeight() {
 		} else if s.ctx.Err() == nil {
 			s.logger.Debug("failed to fetch latest block height for verification tracking", "err", err)
 		}
-		timer := s.clock.NewTimer(s.verifyReceiptRetryDelay)
+		timer := s.clock.NewTimer(s.heightPollInterval)
 		select {
 		case <-s.ctx.Done():
 			timer.Stop()

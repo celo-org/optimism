@@ -29,25 +29,29 @@ func espressoEnvs(envprefix, v string) []string {
 // Note: DefaultBatchAuthLookbackWindow lives in constants.go (mips64-clean
 // build target shared with the derivation pipeline).
 const (
-	DefaultVerifyReceiptMaxBlocks        uint64        = 5
-	DefaultVerifyReceiptSafetyTimeout    time.Duration = 5 * time.Minute
-	DefaultVerifyReceiptRetryDelay       time.Duration = 100 * time.Millisecond
-	DefaultMaxInFlightRequestsToEspresso               = 128
+	DefaultVerifyReceiptMaxBlocks     uint64        = 5
+	DefaultVerifyReceiptSafetyTimeout time.Duration = 5 * time.Minute
+	DefaultVerifyReceiptRetryDelay    time.Duration = 100 * time.Millisecond
+	// Height is only compared at block granularity, so polling about once per
+	// HotShot block is enough; it need not follow the receipt retry delay.
+	DefaultVerifyReceiptHeightPollInterval time.Duration = time.Second
+	DefaultMaxInFlightRequestsToEspresso                 = 128
 )
 
 var (
-	EnabledFlagName                    = espressoFlags("enabled")
-	PollIntervalFlagName               = espressoFlags("poll-interval")
-	QueryServiceURLFlagName            = espressoFlags("query-service-url")
-	LightClientAddrFlagName            = espressoFlags("light-client-addr")
-	L1UrlFlagName                      = espressoFlags("l1-url")
-	TestingBatcherPrivateKeyFlagName   = espressoFlags("testing-batcher-private-key")
-	CaffeinationHeightEspresso         = espressoFlags("origin-height-espresso")
-	CaffeinationHeightL2               = espressoFlags("origin-height-l2")
-	AttestationServiceFlagName         = espressoFlags("espresso-attestation-service")
-	VerifyReceiptMaxBlocksFlagName     = espressoFlags("verify-receipt-max-blocks")
-	VerifyReceiptSafetyTimeoutFlagName = espressoFlags("verify-receipt-safety-timeout")
-	VerifyReceiptRetryDelayFlagName    = espressoFlags("verify-receipt-retry-delay")
+	EnabledFlagName                         = espressoFlags("enabled")
+	PollIntervalFlagName                    = espressoFlags("poll-interval")
+	QueryServiceURLFlagName                 = espressoFlags("query-service-url")
+	LightClientAddrFlagName                 = espressoFlags("light-client-addr")
+	L1UrlFlagName                           = espressoFlags("l1-url")
+	TestingBatcherPrivateKeyFlagName        = espressoFlags("testing-batcher-private-key")
+	CaffeinationHeightEspresso              = espressoFlags("origin-height-espresso")
+	CaffeinationHeightL2                    = espressoFlags("origin-height-l2")
+	AttestationServiceFlagName              = espressoFlags("espresso-attestation-service")
+	VerifyReceiptMaxBlocksFlagName          = espressoFlags("verify-receipt-max-blocks")
+	VerifyReceiptSafetyTimeoutFlagName      = espressoFlags("verify-receipt-safety-timeout")
+	VerifyReceiptRetryDelayFlagName         = espressoFlags("verify-receipt-retry-delay")
+	VerifyReceiptHeightPollIntervalFlagName = espressoFlags("verify-receipt-height-poll-interval")
 )
 
 func CLIFlags(envPrefix string, category string) []cli.Flag {
@@ -134,6 +138,13 @@ func CLIFlags(envPrefix string, category string) []cli.Flag {
 			EnvVars:  espressoEnvs(envPrefix, "VERIFY_RECEIPT_RETRY_DELAY"),
 			Category: category,
 		},
+		&cli.DurationFlag{
+			Name:     VerifyReceiptHeightPollIntervalFlagName,
+			Usage:    "Interval between HotShot block height queries used to count verify-receipt-max-blocks",
+			Value:    DefaultVerifyReceiptHeightPollInterval,
+			EnvVars:  espressoEnvs(envPrefix, "VERIFY_RECEIPT_HEIGHT_POLL_INTERVAL"),
+			Category: category,
+		},
 	}
 }
 
@@ -149,9 +160,10 @@ type CLIConfig struct {
 	EspressoAttestationService string
 
 	// Batch submission receipt verification tuning
-	VerifyReceiptMaxBlocks     uint64
-	VerifyReceiptSafetyTimeout time.Duration
-	VerifyReceiptRetryDelay    time.Duration
+	VerifyReceiptMaxBlocks          uint64
+	VerifyReceiptSafetyTimeout      time.Duration
+	VerifyReceiptRetryDelay         time.Duration
+	VerifyReceiptHeightPollInterval time.Duration
 }
 
 func (c CLIConfig) Check() error {
@@ -191,22 +203,26 @@ func (c CLIConfig) Check() error {
 		if c.VerifyReceiptRetryDelay <= 0 {
 			return fmt.Errorf("verify-receipt-retry-delay must be > 0")
 		}
+		if c.VerifyReceiptHeightPollInterval <= 0 {
+			return fmt.Errorf("verify-receipt-height-poll-interval must be > 0")
+		}
 	}
 	return nil
 }
 
 func ReadCLIConfig(c *cli.Context) CLIConfig {
 	config := CLIConfig{
-		Enabled:                    c.Bool(EnabledFlagName),
-		PollInterval:               c.Duration(PollIntervalFlagName),
-		QueryServiceURL:            strings.TrimSpace(c.String(QueryServiceURLFlagName)),
-		L1URL:                      c.String(L1UrlFlagName),
-		CaffeinationHeightEspresso: c.Uint64(CaffeinationHeightEspresso),
-		CaffeinationHeightL2:       c.Uint64(CaffeinationHeightL2),
-		EspressoAttestationService: c.String(AttestationServiceFlagName),
-		VerifyReceiptMaxBlocks:     c.Uint64(VerifyReceiptMaxBlocksFlagName),
-		VerifyReceiptSafetyTimeout: c.Duration(VerifyReceiptSafetyTimeoutFlagName),
-		VerifyReceiptRetryDelay:    c.Duration(VerifyReceiptRetryDelayFlagName),
+		Enabled:                         c.Bool(EnabledFlagName),
+		PollInterval:                    c.Duration(PollIntervalFlagName),
+		QueryServiceURL:                 strings.TrimSpace(c.String(QueryServiceURLFlagName)),
+		L1URL:                           c.String(L1UrlFlagName),
+		CaffeinationHeightEspresso:      c.Uint64(CaffeinationHeightEspresso),
+		CaffeinationHeightL2:            c.Uint64(CaffeinationHeightL2),
+		EspressoAttestationService:      c.String(AttestationServiceFlagName),
+		VerifyReceiptMaxBlocks:          c.Uint64(VerifyReceiptMaxBlocksFlagName),
+		VerifyReceiptSafetyTimeout:      c.Duration(VerifyReceiptSafetyTimeoutFlagName),
+		VerifyReceiptRetryDelay:         c.Duration(VerifyReceiptRetryDelayFlagName),
+		VerifyReceiptHeightPollInterval: c.Duration(VerifyReceiptHeightPollIntervalFlagName),
 	}
 
 	addrStr := c.String(LightClientAddrFlagName)

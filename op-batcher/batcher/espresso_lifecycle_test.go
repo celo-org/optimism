@@ -396,6 +396,27 @@ func TestEspressoPermanentFailureReleasesSlotWithoutCancellingOthers(t *testing.
 	}
 }
 
+// The height tracker polls on its own interval rather than the receipt retry
+// delay, so it does not query HotShot several times per block.
+func TestEspressoHeightTrackerUsesOwnInterval(t *testing.T) {
+	c := newEspressoTestClock()
+	heights := make(chan struct{}, 8)
+	client := &controlledEspressoClient{height: func(context.Context) (uint64, error) {
+		heights <- struct{}{}
+		return 100, nil
+	}}
+	s, _ := newControlledSubmitter(t, client, withTestClock(c),
+		WithVerifyReceiptRetryDelay(100*time.Millisecond), WithVerifyReceiptHeightPollInterval(time.Second))
+	s.Start()
+	receiveTestValue(t, heights)
+	require.True(t, c.WaitForNewPendingTaskWithTimeout(time.Second))
+	c.AdvanceTime(time.Second - time.Millisecond)
+	require.Never(t, func() bool { return len(heights) > 0 }, 30*time.Millisecond, time.Millisecond,
+		"the tracker must not poll at the receipt retry delay")
+	c.AdvanceTime(time.Millisecond)
+	receiveTestValue(t, heights)
+}
+
 // Receipt verification windows.
 
 type receiptRequest struct {
