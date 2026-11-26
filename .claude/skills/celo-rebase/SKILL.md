@@ -119,9 +119,15 @@ Two practical notes:
   ... does not match go tool version`) if `go` and `GOROOT` disagree. Use the repo-pinned go (via
   mise) and make sure no stale `GOROOT`/`go` from elsewhere shadows it. `go version` and
   `go env GOROOT GOVERSION` must agree.
-- **Per-commit lint inflates the Go build cache and can fill the disk** (it grew 8 GB → 27 GB in
-  one rebase, causing `no space left on device` mid-lint — which looks like a fake "typecheck"
-  failure). Watch disk; `go clean -cache` to reclaim.
+- **Per-commit lint inflates the Go build cache and can fill the disk** (it grew 7 GB → 67 GB in
+  one rebase, causing `no space left on device` — which looks like a fake "typecheck" failure or a
+  compiler crash). Watch disk; `go clean -cache` to reclaim. Only commits that touch Go need the
+  lint; skip the rest.
+- **A commit that applies without a conflict can still be broken.** Upstream changes signatures and
+  types under Celo's call sites. Build and vet (`go build ./... && go vet ./...`, which compiles the
+  tests) at every stop, and run the per-commit pass over the whole stack afterwards.
+- **Git drops a commit that became empty without saying so** (upstream already has the change).
+  Compare the commit subjects before and after the rebase and account for every missing one.
 
 **Resolving conflicts.** Use diff3-style markers so you can see the common ancestor (and so the
 one-liners below work): `git config merge.conflictStyle zdiff3`. Markers are then
@@ -195,27 +201,40 @@ ops/scripts/celo-update-op-geth.py <pseudo-version>   # = go mod edit -replace .
   registry`) then removes the op-node shortcut that used them (`applyCeloHardforks`). We do **not**
   rebase superchain-registry itself.
 
-### op-core/superchain (NEW in v1.18.x — its pin must match op-geth)
+### op-core (the op-geth decoupling — check it on every rebase)
 
-Upstream extracted the superchain-registry config *out* of op-geth into the new `op-core/superchain`
-package (the op-geth decoupling). Its `init()` runs `VerifyEmbeddedCommit()`, which asserts
-`op-core/superchain/superchain-registry-commit.txt` **==** op-geth's `EmbeddedRegistryCommit()`. So
-for celo it must point at celo's registry **fork at the same commit op-geth embeds**, or
-`go test ./op-core/superchain/...` (`TestSyncSuperchain`) fails — and any binary importing the
-package panics at startup:
+Upstream is moving OP-Stack code out of op-geth into `op-core/*`, package by package, and deletes
+op-geth for good in `op-node/v1.21.0`. Wherever monorepo code stops calling op-geth and calls an
+op-core replacement, Celo behaviour that lives in the op-geth fork disappears **without a compile
+error**. On every rebase, list what moved (`git diff --stat $OLD_BASE $BASE -- op-core`) and check
+each moved piece against the fork. See [docs/ai/opgeth-decoupling.md](../../../docs/ai/opgeth-decoupling.md).
+
+Ported so far, and to re-check when upstream touches these files:
+
+- `op-core/params`: `ChainConfig` carries `Cel2Time`, `GingerbreadBlock` and `Celo`
+  (`eip1559BaseFeeFloor`) through the struct, the JSON codec and `GethChainConfig`, which also gives
+  chain ID 42220 Celo Mainnet's migration-block fork schedule (next to upstream's OP Mainnet case).
+  `NewL2Genesis` refuses chain ID 42220 for the same reason it refuses 10.
+- `op-core/superchain`: `OpChainConfig()` maps the registry's `cel2_time` and `[celo]` table.
+  `bundle/bundle_test.go` compares the result with Celo op-geth's own loader for both Celo chains.
+
+**The embedded registry** lives in `op-core/superchain/bundle`. The gitignored
+`superchain-configs.zip` is built from the `superchain-registry` submodule and pinned by the
+committed `.sha256`:
 
 ```bash
-# 1. op-geth's embedded SR commit (the celo fork):
-git -C <op-geth> show celo-rebase-XX:superchain-registry-commit.txt
-# 2. write it into op-core/superchain/superchain-registry-commit.txt, and change the clone URL in
-#    op-core/superchain/sync-superchain.sh to https://github.com/celo-org/superchain-registry.git
-# 3. rebuild the bundle (zip is gitignored; commit the .sha256 + the two edited files):
-rm op-core/superchain/superchain-configs.zip && just sync-superchain
+# 1. merge the upstream registry commit the new base pins into celo's registry fork, push it as a
+#    branch, and point the submodule at the merge (the fork's main is updated at publish time)
+# 2. keep Celo Mainnet (42220) un-skipped in op-core/superchain/bundle/sync-superchain.sh; upstream
+#    skips it and its own test expects the skip, so taking upstream's side breaks
+#    `op-node --network=celo-mainnet` with every test green
+# 3. regenerate the Go bundle hash and the Rust artifacts:
+OP_CORE_SYNC_SUPERCHAIN=1 bash op-core/superchain/bundle/sync-superchain.sh
+just sync-superchain-rust
 ```
 
-op-node still reads chain/fork config from op-geth's `go-ethereum/superchain` package during the
-transition — `op-core/superchain` is not yet a config source for celo, but its consistency check
-must still pass.
+A registry merge can change Celo's own chain files through git's rename detection (upstream names
+them differently). Check every changed Celo value on chain before accepting it.
 
 ### Contract snapshots & semver lock
 
@@ -268,16 +287,32 @@ workflow** and port the intent where feasible:
 Validate after editing: `circleci config validate` and `actionlint`/`yamllint` if installed,
 otherwise at least parse the YAML (`ruby -ryaml -e 'YAML.load_file(ARGV[0])' FILE`).
 
-**Bump the base-branch references on every rebase.** Three places name the branch PRs are compared
-against. They can only point at `celo-rebase-XX` once that branch exists, so change them in the
-first PR after publishing:
+**Bump the base-branch references on every rebase.** CI compares every PR against a fixed branch,
+set in `scripts/ops/get-target-branch.sh` in `packages/contracts-bedrock`, and uses it for change
+detection and for the `op-reth-compact-codec` base. Upstream reads the PR's target branch from the
+GitHub API instead, which needs a token CircleCI does not have here. These places name the branch:
 
-- `BASE_REVISION` in `.circleci/config.yml` (change detection: which workflows a PR runs).
+- The PR-case `TARGET_BRANCH` in `packages/contracts-bedrock/scripts/ops/get-target-branch.sh`.
 - `diff_branch` of `semgrep-scan` in `.circleci/continue/main.yml` (semgrep's baseline). Keep the
   `origin/` prefix: the bare branch name only resolves in CI while it is the default branch.
-- `BASE_BRANCH` of `op-reth-compact-codec` in `.circleci/continue/rust-ci.yml` (the branch whose
-  compact-codec vectors the PR must still read). While the rebase itself is under review, point it
-  at a branch holding the bare upstream tag, or an upstream codec change fails the check.
+- The non-PR fallback `TARGET_BRANCH` in `packages/contracts-bedrock/scripts/ops/get-target-branch.sh`
+  (upstream falls back to `develop`, a stale mirror here).
+- The fallback keys of the Go module, Go build and golangci caches in
+  `.circleci/continue/helpers.yml` and `.circleci/continue/main.yml` (upstream falls back to
+  `develop:`, which never has caches here).
+
+The first two are what a PR is compared against, so they must name a branch that exists: they hold
+`user/celo-rebase-XX-base` while the rebase is under review, and both are set to `celo-rebase-XX`
+when publishing. The last two name `celo-rebase-XX` from the start; they only take effect once
+that branch exists. While the rebase itself is under review, open its CI PR against a branch holding the bare upstream tag (`user/celo-rebase-XX-base`):
+the compact-codec check then compares against upstream's vectors, and an upstream codec change does
+not fail it.
+
+**The CircleCI orb.** `ethereum-optimism/circleci-utils` is private, so the config pins the
+`celo-org/circleci-utils` mirror. When upstream bumps the orb version, publish the same version to
+the mirror before CI can start: check out upstream's `orb/<version>` tag, then
+`circleci orb pack orb/src > o.yml && circleci orb validate o.yml &&
+circleci orb publish o.yml celo-org/circleci-utils@<version>` (log in with `circleci auth login`).
 
 ## Avoiding and fixing breakage when editing history
 
