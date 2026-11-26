@@ -24,8 +24,8 @@ func ChainConfig(t testing.TB, chainID uint64, s forkstest.Schedule) *params.Cha
 	cfg.ChainID = new(big.Int).SetUint64(chainID)
 	// OptimismTestConfig inherits an ethash config from go-ethereum's merged test config.
 	cfg.Ethash = nil
-	// Celo's op-geth test config activates Gingerbread, a Celo L1 fork that OP Stack
-	// genesis configs built here never set.
+	// Celo's op-geth test config activates Gingerbread, a Celo L1 fork. Like Cel2 and the
+	// Celo config, it is left to the tests of Celo chain configs to set on both sides.
 	cfg.GingerbreadBlock = nil
 	fields := reflect.ValueOf(&cfg).Elem()
 	for _, fork := range forkstest.TimestampELForks {

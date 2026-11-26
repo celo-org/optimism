@@ -77,6 +77,10 @@ func NewL2Genesis(config *DeployConfig, l1StartHeader *eth.BlockRef) (*opgenesis
 		KarstTime:    config.KarstTime(l2GenesisTime),
 		LagoonTime:   config.LagoonTime(l2GenesisTime),
 		Cel2Time:     u64ptr(0),
+		// Celo: Gingerbread, a Celo L1 fork, is active from genesis, as on Celo Sepolia. Celo's
+		// op-geth RPC treats blocks before Gingerbread as Celo L1 blocks: it reports no gasPrice
+		// for their mined EIP-1559 transactions.
+		GingerbreadBlock: big.NewInt(0),
 		Optimism: &opparams.OptimismConfig{
 			EIP1559Denominator:       eip1559Denom,
 			EIP1559Elasticity:        eip1559Elasticity,
