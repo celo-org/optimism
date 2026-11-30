@@ -7,6 +7,22 @@
   <br />
 </div>
 
+> [!IMPORTANT]
+> **This is Celo's fork of the OP Stack monorepo**, not the upstream
+> [ethereum-optimism/optimism](https://github.com/ethereum-optimism/optimism) repository.
+>
+> - **What it is:** the source of the Go services Celo runs (such as `op-node` and `op-batcher`)
+>   and of Celo's L1 and L2 contracts, with Celo's changes applied on top of an upstream release.
+> - **What it is not:** the source of Celo's Rust clients. Celo does not run the binaries built
+>   from [`rust/`](./rust) (`kona`, `op-reth`). That code follows upstream and does not implement
+>   Celo's rules, so a difference between `op-node` and the in-tree `rust/kona` is not a difference
+>   between two Celo clients.
+> - **Celo's Rust clients** live in [celo-org/celo-kona](https://github.com/celo-org/celo-kona):
+>   the `celo-reth` execution client and the `celo-client` / `celo-host` fault-proof programs.
+>   Compare `op-node` against that repository.
+> - **Celo documentation** is at [docs.celo.org](https://docs.celo.org). The rest of this README
+>   is upstream's and describes Optimism.
+
 **Table of Contents**
 
 <!--TOC-->
