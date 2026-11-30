@@ -69,6 +69,7 @@ type espressoTransactionSubmitter struct {
 	verifyReceiptMaxBlocks     uint64
 	verifyReceiptSafetyTimeout time.Duration
 	verifyReceiptRetryDelay    time.Duration
+	heightPollInterval         time.Duration
 	maxInFlight                int
 	clock                      clock.Clock
 	submitSlots                chan struct{}
@@ -87,17 +88,18 @@ type espressoSubmissionClient interface {
 // EspressoTransactionSubmitter. It contains the configurable details for
 // creating the EspressoTransactionSubmitter.
 type EspressoTransactionSubmitterConfig struct {
-	Ctx                        context.Context
-	Logger                     log.Logger
-	Metrics                    metrics.Metricer
-	EspressoSubmissionClient   espressoSubmissionClient
-	NetworkTimeout             time.Duration
-	Wg                         *sync.WaitGroup
-	VerifyReceiptMaxBlocks     uint64
-	VerifyReceiptSafetyTimeout time.Duration
-	VerifyReceiptRetryDelay    time.Duration
-	MaxInFlightJobs            int
-	Clock                      clock.Clock
+	Ctx                             context.Context
+	Logger                          log.Logger
+	Metrics                         metrics.Metricer
+	EspressoSubmissionClient        espressoSubmissionClient
+	NetworkTimeout                  time.Duration
+	Wg                              *sync.WaitGroup
+	VerifyReceiptMaxBlocks          uint64
+	VerifyReceiptSafetyTimeout      time.Duration
+	VerifyReceiptRetryDelay         time.Duration
+	VerifyReceiptHeightPollInterval time.Duration
+	MaxInFlightJobs                 int
+	Clock                           clock.Clock
 }
 
 // EspressoTransactionSubmitterOption is a function that can be used to
@@ -176,6 +178,15 @@ func WithVerifyReceiptRetryDelay(d time.Duration) EspressoTransactionSubmitterOp
 	}
 }
 
+// WithVerifyReceiptHeightPollInterval sets how often the block-height tracker
+// queries HotShot. It is independent of the receipt retry delay because the
+// height only needs to be fresh at HotShot block granularity.
+func WithVerifyReceiptHeightPollInterval(d time.Duration) EspressoTransactionSubmitterOption {
+	return func(config *EspressoTransactionSubmitterConfig) {
+		config.VerifyReceiptHeightPollInterval = d
+	}
+}
+
 // NewEspressoTransactionSubmitter creates a new EspressoTransactionSubmitter
 // throttle with the given context and espresso client.  It will create a new
 // transaction submitter with some default options, and apply those options to
@@ -186,14 +197,15 @@ func WithVerifyReceiptRetryDelay(d time.Duration) EspressoTransactionSubmitterOp
 // tracker, after which transactions can be submitted via SubmitTransaction.
 func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOption) *espressoTransactionSubmitter {
 	config := EspressoTransactionSubmitterConfig{
-		Ctx:                        context.Background(),
-		NetworkTimeout:             10 * time.Second,
-		Wg:                         new(sync.WaitGroup),
-		VerifyReceiptMaxBlocks:     espresso.DefaultVerifyReceiptMaxBlocks,
-		VerifyReceiptSafetyTimeout: espresso.DefaultVerifyReceiptSafetyTimeout,
-		VerifyReceiptRetryDelay:    espresso.DefaultVerifyReceiptRetryDelay,
-		MaxInFlightJobs:            espresso.DefaultMaxInFlightRequestsToEspresso,
-		Clock:                      clock.SystemClock,
+		Ctx:                             context.Background(),
+		NetworkTimeout:                  10 * time.Second,
+		Wg:                              new(sync.WaitGroup),
+		VerifyReceiptMaxBlocks:          espresso.DefaultVerifyReceiptMaxBlocks,
+		VerifyReceiptSafetyTimeout:      espresso.DefaultVerifyReceiptSafetyTimeout,
+		VerifyReceiptRetryDelay:         espresso.DefaultVerifyReceiptRetryDelay,
+		VerifyReceiptHeightPollInterval: espresso.DefaultVerifyReceiptHeightPollInterval,
+		MaxInFlightJobs:                 espresso.DefaultMaxInFlightRequestsToEspresso,
+		Clock:                           clock.SystemClock,
 	}
 
 	for _, option := range options {
@@ -209,6 +221,9 @@ func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOpti
 	}
 	if config.Clock == nil || config.VerifyReceiptRetryDelay <= 0 {
 		panic("Espresso clock and positive receipt retry delay are required")
+	}
+	if config.VerifyReceiptHeightPollInterval <= 0 {
+		panic("Espresso block-height poll interval must be positive")
 	}
 
 	if config.Logger == nil {
@@ -232,12 +247,32 @@ func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOpti
 		verifyReceiptMaxBlocks:     config.VerifyReceiptMaxBlocks,
 		verifyReceiptSafetyTimeout: config.VerifyReceiptSafetyTimeout,
 		verifyReceiptRetryDelay:    config.VerifyReceiptRetryDelay,
+		heightPollInterval:         config.VerifyReceiptHeightPollInterval,
 		maxInFlight:                config.MaxInFlightJobs,
 		clock:                      config.Clock,
 		submitSlots:                make(chan struct{}, espressoWorkerConcurrency),
 		verifySlots:                make(chan struct{}, espressoWorkerConcurrency),
 		receiptRetries:             rate.NewLimiter(rate.Limit(float64(espressoWorkerConcurrency)/config.VerifyReceiptRetryDelay.Seconds()), espressoWorkerConcurrency),
 	}
+}
+
+// errMismatchedReceipt marks a receipt whose transaction does not match the
+// submitted commitment. It is ephemeral so verification keeps polling and the
+// usual windows decide when to resubmit.
+var errMismatchedReceipt = fmt.Errorf("%w: receipt transaction does not match submitted commitment", espressoClient.ErrEphemeral)
+
+// errMismatchedSubmitHash marks a submission whose returned hash does not match
+// the local commitment; the submission is retried.
+var errMismatchedSubmitHash = errors.New("submitted transaction hash does not match commitment")
+
+// espressoSubmitFailureReportInterval bounds how often a transaction that keeps
+// failing to submit is reported at Error level.
+const espressoSubmitFailureReportInterval = time.Minute
+
+// hashMatchesCommitment reports whether an Espresso transaction hash, as
+// returned by a node, encodes the given locally computed commitment.
+func hashMatchesCommitment(hash *espressoCommon.TaggedBase64, commitment espressoCommon.Commitment) bool {
+	return hash != nil && hash.Tag() == "TX" && bytes.Equal(hash.Value(), commitment[:])
 }
 
 // ErrTooManyInFlightRequests is returned when the maximum number of in-flight
@@ -342,8 +377,16 @@ func (s *espressoTransactionSubmitter) submitAndConfirm(ctx context.Context, tx 
 
 // submitToEspresso retries transient and unclassified errors with exponential
 // backoff. Permanent errors end this transaction, preserving the existing policy.
+//
+// Retries are unbounded, and the SDK reports most failures as ErrEphemeral, so a
+// transaction can retry indefinitely. Each failed attempt is counted in metrics,
+// and a transaction that keeps failing is reported at Error level at most once per
+// espressoSubmitFailureReportInterval.
 func (s *espressoTransactionSubmitter) submitToEspresso(ctx context.Context, tx *espressoCommon.Transaction) (*espressoCommon.TaggedBase64, bool) {
 	backoff := retry.Exponential()
+	txCommitment := tx.Commit()
+	expectedHash, _ := tagged_base64.New("TX", txCommitment[:])
+	var firstFailure, lastReport time.Time
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
 			return nil, false
@@ -355,10 +398,34 @@ func (s *espressoTransactionSubmitter) submitToEspresso(ctx context.Context, tx 
 		s.logEspressoRequestError("submit", err)
 		switch evaluateSubmission(err) {
 		case Handle:
+			// Only accept a hash that matches the locally computed commitment;
+			// otherwise back off and resubmit rather than verify the wrong hash.
+			if !hashMatchesCommitment(hash, txCommitment) {
+				s.logger.Error("Espresso returned mismatched transaction hash", "expected", expectedHash, "got", hash)
+				err = errMismatchedSubmitHash
+				break
+			}
+			if attempt > 0 {
+				s.logger.Info("Espresso submission recovered", "hash", hash,
+					"attempts", attempt+1, "failingFor", s.clock.Now().Sub(firstFailure))
+			}
 			s.logger.Info("Submitted transaction to Espresso", "hash", hash)
 			return hash, true
 		case Skip:
 			return nil, false
+		}
+
+		now := s.clock.Now()
+		if attempt == 0 {
+			firstFailure, lastReport = now, now
+		}
+		s.metr.RecordEspressoSubmitFailure()
+		if now.Sub(lastReport) >= espressoSubmitFailureReportInterval {
+			s.logger.Error("Espresso submission still failing", "hash", expectedHash,
+				"attempts", attempt+1, "failingFor", now.Sub(firstFailure), "err", err)
+			lastReport = now
+		} else {
+			s.logger.Debug("Espresso submission failed; retrying", "hash", expectedHash, "attempt", attempt+1, "err", err)
 		}
 		if s.clock.SleepCtx(ctx, backoff.Duration(attempt)) != nil {
 			return nil, false
@@ -429,11 +496,19 @@ func (s *espressoTransactionSubmitter) confirmReceipt(ctx context.Context, hash 
 			startHeight = s.latestBlockHeight.Load()
 		}
 		callCtx, cancel := context.WithTimeout(ctx, s.networkTimeout)
-		_, err := s.espresso.FetchTransactionByHash(callCtx, hash)
+		res, err := s.espresso.FetchTransactionByHash(callCtx, hash)
 		cancel()
 		<-s.verifySlots
 		if ctx.Err() != nil {
 			return verifyAbort
+		}
+		if err == nil {
+			// Do not trust the node's receipt alone: the returned transaction must
+			// match the commitment we submitted. A mismatch counts as not yet found.
+			if !hashMatchesCommitment(hash, res.Transaction.Commit()) {
+				s.logger.Error("Espresso returned mismatched transaction", "hash", hash)
+				err = errMismatchedReceipt
+			}
 		}
 		s.logEspressoRequestError("verify", err)
 		currentHeight := s.latestBlockHeight.Load()
@@ -519,7 +594,7 @@ func (s *espressoTransactionSubmitter) trackBlockHeight() {
 		} else if s.ctx.Err() == nil {
 			s.logger.Debug("failed to fetch latest block height for verification tracking", "err", err)
 		}
-		timer := s.clock.NewTimer(s.verifyReceiptRetryDelay)
+		timer := s.clock.NewTimer(s.heightPollInterval)
 		select {
 		case <-s.ctx.Done():
 			timer.Stop()

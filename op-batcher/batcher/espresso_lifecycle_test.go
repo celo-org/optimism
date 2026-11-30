@@ -65,7 +65,7 @@ func (c *controlledEspressoClient) SubmitTransaction(ctx context.Context, tx esp
 	if c.submit != nil {
 		return c.submit(ctx, tx)
 	}
-	return taggedbase64.New("TX", []byte{byte(tx.Namespace)})
+	return espressoTestHash(tx)
 }
 func (c *controlledEspressoClient) FetchTransactionByHash(ctx context.Context, hash *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
 	if c.receipt != nil {
@@ -78,6 +78,12 @@ func (c *controlledEspressoClient) FetchLatestBlockHeight(ctx context.Context) (
 		return c.height(ctx)
 	}
 	return 100, nil
+}
+
+// espressoTestHash returns the hash Espresso reports for tx: its commitment tagged "TX".
+func espressoTestHash(tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+	commitment := tx.Commit()
+	return taggedbase64.New("TX", commitment[:])
 }
 
 func newControlledSubmitter(t *testing.T, client espressoSubmissionClient, options ...EspressoTransactionSubmitterOption) (*espressoTransactionSubmitter, context.CancelFunc) {
@@ -124,11 +130,11 @@ func TestEspressoSubmitterUsesInjectedLogger(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			logger, logs := testlog.CaptureLogger(t, log.LevelDebug)
 			client := &controlledEspressoClient{
-				submit: func(context.Context, espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+				submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
 					if scenario.submitErr != nil {
 						return nil, scenario.submitErr
 					}
-					return taggedbase64.New("TX", []byte{1})
+					return espressoTestHash(tx)
 				},
 				receipt: func(context.Context, *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
 					return espressoCommon.TransactionQueryData{}, scenario.receiptErr
@@ -160,11 +166,11 @@ func TestEspressoInFlightGaugeTracksLifecycle(t *testing.T) {
 	requests := make(chan receiptRequest, 1)
 	heights := make(chan struct{}, 8)
 	client := &controlledEspressoClient{
-		submit: func(context.Context, espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
 			if submissions.Add(1) == 1 {
 				return nil, sdkclient.ErrEphemeral
 			}
-			return taggedbase64.New("TX", []byte{1})
+			return espressoTestHash(tx)
 		},
 		receipt: func(ctx context.Context, hash *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
 			request := receiptRequest{hash, make(chan error, 1)}
@@ -260,10 +266,10 @@ func TestEspressoTransientSubmissionRetriesUntilConfirmed(t *testing.T) {
 	calls := make(chan struct{}, 16)
 	var recovered atomic.Bool
 	client := &controlledEspressoClient{
-		submit: func(context.Context, espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
 			calls <- struct{}{}
 			if recovered.Load() {
-				return taggedbase64.New("TX", []byte{1})
+				return espressoTestHash(tx)
 			}
 			return nil, sdkclient.ErrEphemeral
 		},
@@ -288,6 +294,100 @@ func TestEspressoTransientSubmissionRetriesUntilConfirmed(t *testing.T) {
 	waitEspressoGroup(t, s)
 }
 
+// Persistent submission failures stay retried but are visible: every failed
+// attempt is counted, a long-failing transaction is reported at Error level at
+// most once per report interval, and recovery is logged with the failure span.
+func TestEspressoPersistentSubmitFailureDiagnostics(t *testing.T) {
+	const failures = 12 // spans ~85s of backoff: one Error report at the 1m mark
+	logger, logs := testlog.CaptureLogger(t, log.LevelDebug)
+	c := newEspressoTestClock()
+	metr := metrics.NewMetrics("test")
+	var calls atomic.Int64
+	client := &controlledEspressoClient{
+		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+			if calls.Add(1) <= failures {
+				return nil, sdkclient.ErrEphemeral
+			}
+			return espressoTestHash(tx)
+		},
+		receipt: func(context.Context, *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
+			return espressoCommon.TransactionQueryData{}, nil
+		},
+	}
+	s, _ := newControlledSubmitter(t, client, withTestClock(c), WithEspressoMetrics(metr), WithEspressoLogger(logger))
+	require.NoError(t, s.SubmitTransaction(&espressoCommon.Transaction{}))
+	for range failures {
+		c.AdvanceTime(receiveTestValue(t, c.sleeps))
+	}
+	waitEspressoGroup(t, s)
+
+	submitFailures := opmetrics.NewMetricChecker(t, metr.Registry()).
+		FindByName("op_batcher_test_espresso_submit_failures_total").FindByLabels(nil).Counter.GetValue()
+	require.EqualValues(t, failures, submitFailures)
+	require.Len(t, logs.FindLogs(testlog.NewMessageFilter("Espresso submission failed; retrying")), failures-1)
+	reports := logs.FindLogs(testlog.NewMessageFilter("Espresso submission still failing"))
+	require.Len(t, reports, 1)
+	require.Equal(t, log.LevelError, reports[0].Level)
+	recovered := logs.FindLog(testlog.NewMessageFilter("Espresso submission recovered"))
+	require.NotNil(t, recovered)
+	require.EqualValues(t, failures+1, recovered.AttrValue("attempts"))
+}
+
+// A submit hash that does not match the local commitment is not trusted: the
+// submitter backs off and resubmits rather than verifying the wrong hash.
+func TestEspressoSubmitRejectsMismatchedHash(t *testing.T) {
+	c := newEspressoTestClock()
+	tx := espressoCommon.Transaction{Namespace: 1}
+	var submissions atomic.Int64
+	queried := make(chan string, 4)
+	client := &controlledEspressoClient{
+		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+			if submissions.Add(1) == 1 {
+				return espressoTestHash(espressoCommon.Transaction{Namespace: 99})
+			}
+			return espressoTestHash(tx)
+		},
+		receipt: func(_ context.Context, hash *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
+			queried <- hash.String()
+			return espressoCommon.TransactionQueryData{Transaction: tx, Hash: hash}, nil
+		},
+	}
+	s, _ := newControlledSubmitter(t, client, withTestClock(c))
+	require.NoError(t, s.SubmitTransaction(&tx))
+	delay := receiveTestValue(t, c.sleeps)
+	require.Empty(t, queried, "a mismatched hash must not be verified")
+	c.AdvanceTime(delay)
+	expected, err := espressoTestHash(tx)
+	require.NoError(t, err)
+	require.Equal(t, expected.String(), receiveTestValue(t, queried))
+	waitEspressoGroup(t, s)
+	require.EqualValues(t, 2, submissions.Load())
+}
+
+// A receipt whose transaction does not match the submitted commitment does not
+// confirm it; verification keeps polling until the node returns the right one.
+func TestEspressoVerificationRejectsMismatchedReceipt(t *testing.T) {
+	logger, logs := testlog.CaptureLogger(t, log.LevelDebug)
+	c := newEspressoTestClock()
+	tx := espressoCommon.Transaction{Namespace: 1}
+	var lookups atomic.Int64
+	client := &controlledEspressoClient{
+		receipt: func(_ context.Context, hash *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
+			if lookups.Add(1) == 1 {
+				return espressoCommon.TransactionQueryData{Transaction: espressoCommon.Transaction{Namespace: 99}, Hash: hash}, nil
+			}
+			return espressoCommon.TransactionQueryData{Transaction: tx, Hash: hash}, nil
+		},
+	}
+	s, _ := newControlledSubmitter(t, client, withTestClock(c), WithEspressoLogger(logger))
+	require.NoError(t, s.SubmitTransaction(&tx))
+	c.AdvanceTime(receiveTestValue(t, c.sleeps))
+	waitEspressoGroup(t, s)
+	require.EqualValues(t, 2, lookups.Load())
+	require.NotNil(t, logs.FindLog(testlog.NewMessageFilter("Espresso returned mismatched transaction")))
+	require.NotNil(t, logs.FindLog(testlog.NewMessageFilter("Transaction confirmed on Espresso")))
+}
+
 func TestEspressoPermanentFailureReleasesSlotWithoutCancellingOthers(t *testing.T) {
 	for _, stage := range []string{"submit", "verify"} {
 		t.Run(stage, func(t *testing.T) {
@@ -298,7 +398,7 @@ func TestEspressoPermanentFailureReleasesSlotWithoutCancellingOthers(t *testing.
 						if stage == "submit" {
 							return nil, sdkclient.ErrPermanent
 						}
-						return taggedbase64.New("TX", []byte{1})
+						return espressoTestHash(tx)
 					}
 					blocked <- ctx
 					<-ctx.Done()
@@ -335,6 +435,27 @@ func TestEspressoPermanentFailureReleasesSlotWithoutCancellingOthers(t *testing.
 	}
 }
 
+// The height tracker polls on its own interval rather than the receipt retry
+// delay, so it does not query HotShot several times per block.
+func TestEspressoHeightTrackerUsesOwnInterval(t *testing.T) {
+	c := newEspressoTestClock()
+	heights := make(chan struct{}, 8)
+	client := &controlledEspressoClient{height: func(context.Context) (uint64, error) {
+		heights <- struct{}{}
+		return 100, nil
+	}}
+	s, _ := newControlledSubmitter(t, client, withTestClock(c),
+		WithVerifyReceiptRetryDelay(100*time.Millisecond), WithVerifyReceiptHeightPollInterval(time.Second))
+	s.Start()
+	receiveTestValue(t, heights)
+	require.True(t, c.WaitForNewPendingTaskWithTimeout(time.Second))
+	c.AdvanceTime(time.Second - time.Millisecond)
+	require.Never(t, func() bool { return len(heights) > 0 }, 30*time.Millisecond, time.Millisecond,
+		"the tracker must not poll at the receipt retry delay")
+	c.AdvanceTime(time.Millisecond)
+	receiveTestValue(t, heights)
+}
+
 // Receipt verification windows.
 
 type receiptRequest struct {
@@ -357,8 +478,9 @@ func newVerificationTest(t *testing.T, options ...EspressoTransactionSubmitterOp
 	requests := make(chan receiptRequest, 1)
 	submits := new(atomic.Int64)
 	client := &controlledEspressoClient{
-		submit: func(context.Context, espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
-			return taggedbase64.New("TX", []byte{byte(submits.Add(1))})
+		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+			submits.Add(1)
+			return espressoTestHash(tx)
 		},
 		receipt: func(ctx context.Context, hash *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
 			req := receiptRequest{hash, make(chan error, 1)}
@@ -445,7 +567,7 @@ func TestEspressoVerificationAdoptsHeightAndRestartsWindow(t *testing.T) {
 	v.retry(t, 100*time.Millisecond, 105, 1).reply <- sdkclient.ErrEphemeral
 	second := receiveTestValue(t, v.requests)
 	require.EqualValues(t, 2, v.submissions.Load())
-	require.NotEqual(t, first.hash.String(), second.hash.String())
+	require.Equal(t, first.hash.String(), second.hash.String(), "resubmitting keeps the transaction's commitment")
 	second.reply <- sdkclient.ErrEphemeral
 	// The next round starts at 105, rather than retaining the previous window.
 	v.retry(t, 100*time.Millisecond, 108, 2).reply <- sdkclient.ErrEphemeral
@@ -464,7 +586,7 @@ func TestEspressoVerificationRestartsSafetyTimeout(t *testing.T) {
 	v.retry(t, 500*time.Millisecond+time.Nanosecond, 0, 1).reply <- sdkclient.ErrEphemeral
 	second := receiveTestValue(t, v.requests)
 	require.EqualValues(t, 2, v.submissions.Load())
-	require.NotEqual(t, first.hash.String(), second.hash.String())
+	require.Equal(t, first.hash.String(), second.hash.String(), "resubmitting keeps the transaction's commitment")
 	second.reply <- sdkclient.ErrEphemeral
 	v.retry(t, 100*time.Millisecond, 0, 2).reply <- sdkclient.ErrEphemeral
 	v.retry(t, 400*time.Millisecond+time.Nanosecond, 0, 2).reply <- sdkclient.ErrEphemeral
@@ -508,7 +630,7 @@ func TestEspressoReceiptRetryBudgetAndFirstLookup(t *testing.T) {
 				receiveTestValue(t, queries)
 			}
 			require.NoError(t, s.SubmitTransaction(&espressoCommon.Transaction{Namespace: 255}))
-			hash, err := taggedbase64.New("TX", []byte{255})
+			hash, err := espressoTestHash(espressoCommon.Transaction{Namespace: 255})
 			require.NoError(t, err)
 			require.Equal(t, hash.String(), receiveTestValue(t, queries), "new first lookup must bypass queued retry reservations without advancing time")
 			require.Equal(t, interval, receiveTestValue(t, c.sleeps))
@@ -712,14 +834,15 @@ type queueRetryClient struct {
 	firstConfirmed      sync.Once
 	failed              atomic.Bool
 	confirmed           chan string
+	submitted           sync.Map // hash string -> espressoCommon.Transaction
 }
 
 func (c *queueRetryClient) SubmitTransaction(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
-	commitment := tx.Commit()
-	hash, err := taggedbase64.New("TX", commitment[:])
+	hash, err := espressoTestHash(tx)
 	if err != nil {
 		return nil, err
 	}
+	c.submitted.Store(hash.String(), tx)
 	if hash.String() == c.failedHash {
 		c.submissions.Add(1)
 		if c.failStage == "submit" && c.failed.CompareAndSwap(false, true) {
@@ -746,7 +869,8 @@ func (c *queueRetryClient) FetchTransactionByHash(ctx context.Context, hash *esp
 		}
 	}
 	c.confirmed <- hash.String()
-	return espressoCommon.TransactionQueryData{}, nil
+	tx, _ := c.submitted.Load(hash.String())
+	return espressoCommon.TransactionQueryData{Transaction: tx.(espressoCommon.Transaction), Hash: hash}, nil
 }
 
 func startEspressoQueueLoop(t *testing.T, batcher *BatchSubmitter, client espressoSubmissionClient, options ...EspressoTransactionSubmitterOption) *espressoTransactionSubmitter {

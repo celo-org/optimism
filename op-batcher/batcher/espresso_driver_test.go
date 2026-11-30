@@ -51,11 +51,12 @@ func newEspressoLifecycleTestBatcher(t *testing.T) *BatchSubmitter {
 	batcher.Config.NetworkTimeout = time.Second
 	batcher.Config.PollInterval = time.Hour
 	batcher.Config.Espresso = EspressoBatcherConfig{
-		Enabled:                    true,
-		PollInterval:               time.Hour,
-		VerifyReceiptMaxBlocks:     10,
-		VerifyReceiptSafetyTimeout: time.Minute,
-		VerifyReceiptRetryDelay:    time.Hour,
+		Enabled:                         true,
+		PollInterval:                    time.Hour,
+		VerifyReceiptMaxBlocks:          10,
+		VerifyReceiptSafetyTimeout:      time.Minute,
+		VerifyReceiptRetryDelay:         time.Hour,
+		VerifyReceiptHeightPollInterval: time.Hour,
 	}
 	batcher.L1Client = &fakeL1Client{}
 	batcher.Txmgr = testutils.NewFakeTxMgr(batcher.Log, common.Address{}, eth.ChainIDFromUInt64(1))
