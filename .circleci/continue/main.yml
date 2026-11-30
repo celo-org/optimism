@@ -2353,7 +2353,7 @@ jobs:
         type: string
         # celo: the remote-tracking ref, because a clone only creates a local branch for the
         # repository's default branch and semgrep fails on a baseline it cannot resolve.
-        default: origin/celo-rebase-20
+        default: origin/palango/celo-rebase-20-base
       scan_command:
         type: string
         default: semgrep ci --timeout=100
