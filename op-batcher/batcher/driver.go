@@ -904,14 +904,19 @@ func (l *BatchSubmitter) publishStateToL1(ctx context.Context, queue *txmgr.Queu
 
 // clearState clears the state of the channel manager
 func (l *BatchSubmitter) clearState(ctx context.Context) {
-	l.Log.Info("Clearing state")
-	defer l.Log.Info("State cleared")
-
 	// Held for the whole clear, retries included, so the loading loop stops at
 	// its next batch as soon as a clear is pending rather than once it lands.
 	// Locked before the channelMgr everywhere both are held, so no deadlock.
 	l.espressoStreamerMutex.Lock()
 	defer l.espressoStreamerMutex.Unlock()
+	l.clearStateLocked(ctx)
+}
+
+// clearStateLocked requires espressoStreamerMutex to be held for the whole
+// clear, including RPCs and retry waits.
+func (l *BatchSubmitter) clearStateLocked(ctx context.Context) {
+	l.Log.Info("Clearing state")
+	defer l.Log.Info("State cleared")
 
 	clearStateWithL1Origin := func() bool {
 		// Fetch the re-anchor target before mutating anything so the clear and

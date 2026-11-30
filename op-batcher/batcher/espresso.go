@@ -667,6 +667,20 @@ func (l *BatchSubmitter) espressoLoadBatch(ctx context.Context, status *eth.Sync
 	return espressoLoadAdded
 }
 
+// espressoClearStateIfEpochMatches clears a rejected batch only if no reset has
+// completed since the loading snapshot. Check and clear share the streamer
+// lock so another reset cannot land between them.
+func (l *BatchSubmitter) espressoClearStateIfEpochMatches(ctx context.Context, expectedEpoch uint64) {
+	l.espressoStreamerMutex.Lock()
+	defer l.espressoStreamerMutex.Unlock()
+	if l.espressoClearEpoch != expectedEpoch {
+		l.Log.Info("State already cleared after batch rejection, skipping redundant clear",
+			"expectedEpoch", expectedEpoch, "currentEpoch", l.espressoClearEpoch)
+		return
+	}
+	l.clearStateLocked(ctx)
+}
+
 // Periodically refreshes the sync status and drains the Espresso streamer of any
 // batches that extend the tip it is tracking.
 // Owns publishSignal and unsafeBytesUpdated: it is their only closer, so the loops
@@ -714,9 +728,9 @@ func (l *BatchSubmitter) espressoBatchLoadingLoop(ctx context.Context, wg *sync.
 				case espressoLoadStop:
 					break drain
 				case espressoLoadReset:
-					// The helper releases the streamer lock before clearState
-					// acquires it again to clear and re-anchor.
-					l.clearState(ctx)
+					// A queueing reset may have completed after the helper
+					// unlocked. Clear only if this loading snapshot is still current.
+					l.espressoClearStateIfEpochMatches(ctx, epoch)
 					break drain
 				case espressoLoadAdded:
 					// During a large drain, signal periodically so throttling can

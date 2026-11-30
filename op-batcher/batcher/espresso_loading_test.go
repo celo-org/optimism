@@ -375,6 +375,68 @@ func TestEspressoLoadBatchResetReleasesStreamer(t *testing.T) {
 	}
 }
 
+func TestEspressoClearStatePreservesFreshWorkAfterReset(t *testing.T) {
+	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
+	streamer := &loadingTestStreamer{}
+	batcher.espressoSession = &espressoSession{streamer: streamer}
+	endpoints.rollupClient.Mock.On("SyncStatus").Return(status, nil)
+	const epoch = uint64(7)
+	batcher.espressoClearEpoch = epoch
+
+	// The request belongs to the old epoch. Another reset completes and
+	// fresh work arrives before that request is handled.
+	batcher.clearState(t.Context())
+	_, freshBlock := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
+	require.NoError(t, batcher.channelMgr.AddL2Block(freshBlock))
+
+	batcher.espressoClearStateIfEpochMatches(t.Context(), epoch)
+
+	require.EqualValues(t, epoch+1, batcher.espressoClearEpoch)
+	require.Len(t, batcher.channelMgr.blocks, 1, "an obsolete reset request must preserve fresh work")
+	require.Equal(t, freshBlock.Hash(), batcher.channelMgr.blocks[0].Hash())
+	require.Equal(t, freshBlock.Hash(), batcher.channelMgr.tip)
+	require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions)
+	endpoints.rollupClient.AssertNumberOfCalls(t, "SyncStatus", 1)
+	requireEspressoStreamerUnlocked(t, batcher)
+}
+
+func TestEspressoClearStateSkipsAfterConcurrentReset(t *testing.T) {
+	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
+	const epoch = uint64(7)
+	batcher.espressoClearEpoch = epoch
+	streamer := &loadingTestStreamer{}
+	batcher.espressoSession = &espressoSession{streamer: streamer}
+	rpc := newLoadingBarrier()
+	endpoints.rollupClient.Mock.On("SyncStatus").Return(status, nil).Run(func(mock.Arguments) { rpc.wait() })
+	ctx, cancel := context.WithCancel(t.Context())
+	reset := make(chan struct{})
+	t.Cleanup(func() { cancel(); rpc.release(); receiveTestValue(t, reset) })
+	go func() {
+		defer close(reset)
+		batcher.clearState(ctx)
+	}()
+	receiveTestValue(t, rpc.entered)
+	requireEspressoStreamerLocked(t, batcher)
+
+	requested := make(chan struct{})
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); rpc.release(); receiveTestValue(t, done) })
+	go func() {
+		defer close(done)
+		close(requested)
+		batcher.espressoClearStateIfEpochMatches(ctx, epoch)
+	}()
+	receiveTestValue(t, requested)
+	rpc.release()
+	receiveTestValue(t, reset)
+	receiveTestValue(t, done)
+
+	require.EqualValues(t, epoch+1, batcher.espressoClearEpoch)
+	require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions)
+	endpoints.rollupClient.AssertNumberOfCalls(t, "SyncStatus", 1)
+	requireEspressoStreamerUnlocked(t, batcher)
+}
+
 func TestEspressoLoaderResetWaitsForInFlightBatch(t *testing.T) {
 	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
 	batch11, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
