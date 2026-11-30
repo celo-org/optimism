@@ -42,9 +42,11 @@ TARGET_BRANCH=""
 if [[ "${CIRCLE_BRANCH:-}" =~ ^gh-readonly-queue/(.+)/pr-[0-9]+- ]]; then
   TARGET_BRANCH="${BASH_REMATCH[1]}"
 elif [ -n "${CIRCLE_PULL_REQUEST:-}" ]; then
-  # PR jobs must fail closed if GitHub cannot return the true base branch.
-  # Falling back to CIRCLE_BRANCH can compare a branch against itself.
-  resolve_pr_target_branch || exit 1
+  # celo: CI has no GitHub token that may read this repository's pull requests, so the API
+  # call in resolve_pr_target_branch fails with 403. Compare every PR against a fixed branch
+  # instead: the bare upstream tag while the rebase is under review, the celo-rebase-XX
+  # branch once it is published.
+  TARGET_BRANCH="palango/celo-rebase-20-base"
 else
   # Non-PR/manual branch jobs do not have a reliable source for the true base.
   # Use the repository default branch instead of CIRCLE_BRANCH so diff-based
