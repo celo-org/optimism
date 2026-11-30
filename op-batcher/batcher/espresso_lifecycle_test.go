@@ -294,6 +294,45 @@ func TestEspressoTransientSubmissionRetriesUntilConfirmed(t *testing.T) {
 	waitEspressoGroup(t, s)
 }
 
+// Persistent submission failures stay retried but are visible: every failed
+// attempt is counted, a long-failing transaction is reported at Error level at
+// most once per report interval, and recovery is logged with the failure span.
+func TestEspressoPersistentSubmitFailureDiagnostics(t *testing.T) {
+	const failures = 12 // spans ~85s of backoff: one Error report at the 1m mark
+	logger, logs := testlog.CaptureLogger(t, log.LevelDebug)
+	c := newEspressoTestClock()
+	metr := metrics.NewMetrics("test")
+	var calls atomic.Int64
+	client := &controlledEspressoClient{
+		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+			if calls.Add(1) <= failures {
+				return nil, sdkclient.ErrEphemeral
+			}
+			return espressoTestHash(tx)
+		},
+		receipt: func(context.Context, *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
+			return espressoCommon.TransactionQueryData{}, nil
+		},
+	}
+	s, _ := newControlledSubmitter(t, client, withTestClock(c), WithEspressoMetrics(metr), WithEspressoLogger(logger))
+	require.NoError(t, s.SubmitTransaction(&espressoCommon.Transaction{}))
+	for range failures {
+		c.AdvanceTime(receiveTestValue(t, c.sleeps))
+	}
+	waitEspressoGroup(t, s)
+
+	submitFailures := opmetrics.NewMetricChecker(t, metr.Registry()).
+		FindByName("op_batcher_test_espresso_submit_failures_total").FindByLabels(nil).Counter.GetValue()
+	require.EqualValues(t, failures, submitFailures)
+	require.Len(t, logs.FindLogs(testlog.NewMessageFilter("Espresso submission failed; retrying")), failures-1)
+	reports := logs.FindLogs(testlog.NewMessageFilter("Espresso submission still failing"))
+	require.Len(t, reports, 1)
+	require.Equal(t, log.LevelError, reports[0].Level)
+	recovered := logs.FindLog(testlog.NewMessageFilter("Espresso submission recovered"))
+	require.NotNil(t, recovered)
+	require.EqualValues(t, failures+1, recovered.AttrValue("attempts"))
+}
+
 // A submit hash that does not match the local commitment is not trusted: the
 // submitter backs off and resubmits rather than verifying the wrong hash.
 func TestEspressoSubmitRejectsMismatchedHash(t *testing.T) {

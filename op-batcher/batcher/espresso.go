@@ -261,6 +261,14 @@ func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOpti
 // usual windows decide when to resubmit.
 var errMismatchedReceipt = fmt.Errorf("%w: receipt transaction does not match submitted commitment", espressoClient.ErrEphemeral)
 
+// errMismatchedSubmitHash marks a submission whose returned hash does not match
+// the local commitment; the submission is retried.
+var errMismatchedSubmitHash = errors.New("submitted transaction hash does not match commitment")
+
+// espressoSubmitFailureReportInterval bounds how often a transaction that keeps
+// failing to submit is reported at Error level.
+const espressoSubmitFailureReportInterval = time.Minute
+
 // hashMatchesCommitment reports whether an Espresso transaction hash, as
 // returned by a node, encodes the given locally computed commitment.
 func hashMatchesCommitment(hash *espressoCommon.TaggedBase64, commitment espressoCommon.Commitment) bool {
@@ -369,9 +377,16 @@ func (s *espressoTransactionSubmitter) submitAndConfirm(ctx context.Context, tx 
 
 // submitToEspresso retries transient and unclassified errors with exponential
 // backoff. Permanent errors end this transaction, preserving the existing policy.
+//
+// Retries are unbounded, and the SDK reports most failures as ErrEphemeral, so a
+// transaction can retry indefinitely. Each failed attempt is counted in metrics,
+// and a transaction that keeps failing is reported at Error level at most once per
+// espressoSubmitFailureReportInterval.
 func (s *espressoTransactionSubmitter) submitToEspresso(ctx context.Context, tx *espressoCommon.Transaction) (*espressoCommon.TaggedBase64, bool) {
 	backoff := retry.Exponential()
 	txCommitment := tx.Commit()
+	expectedHash, _ := tagged_base64.New("TX", txCommitment[:])
+	var firstFailure, lastReport time.Time
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
 			return nil, false
@@ -386,14 +401,31 @@ func (s *espressoTransactionSubmitter) submitToEspresso(ctx context.Context, tx 
 			// Only accept a hash that matches the locally computed commitment;
 			// otherwise back off and resubmit rather than verify the wrong hash.
 			if !hashMatchesCommitment(hash, txCommitment) {
-				expectedHash, _ := tagged_base64.New("TX", txCommitment[:])
 				s.logger.Error("Espresso returned mismatched transaction hash", "expected", expectedHash, "got", hash)
+				err = errMismatchedSubmitHash
 				break
+			}
+			if attempt > 0 {
+				s.logger.Info("Espresso submission recovered", "hash", hash,
+					"attempts", attempt+1, "failingFor", s.clock.Now().Sub(firstFailure))
 			}
 			s.logger.Info("Submitted transaction to Espresso", "hash", hash)
 			return hash, true
 		case Skip:
 			return nil, false
+		}
+
+		now := s.clock.Now()
+		if attempt == 0 {
+			firstFailure, lastReport = now, now
+		}
+		s.metr.RecordEspressoSubmitFailure()
+		if now.Sub(lastReport) >= espressoSubmitFailureReportInterval {
+			s.logger.Error("Espresso submission still failing", "hash", expectedHash,
+				"attempts", attempt+1, "failingFor", now.Sub(firstFailure), "err", err)
+			lastReport = now
+		} else {
+			s.logger.Debug("Espresso submission failed; retrying", "hash", expectedHash, "attempt", attempt+1, "err", err)
 		}
 		if s.clock.SleepCtx(ctx, backoff.Duration(attempt)) != nil {
 			return nil, false
