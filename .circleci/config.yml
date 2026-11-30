@@ -242,7 +242,16 @@ jobs:
       - run:
           name: Determine change detection base
           command: |
-            GH_TOKEN="${REPO_GITHUB_TOKEN:-${MISE_GITHUB_TOKEN:-}}" source scripts/ops/get-target-branch.sh
+            # TEMPORARY DIAGNOSTIC, not for merge: show why GitHub rejects the token.
+            for v in REPO_GITHUB_TOKEN GITHUB_TOKEN; do
+              echo "== $v (set: $([ -n "${!v:-}" ] && echo yes || echo no))"
+              curl -sS -D /tmp/h.txt -o /tmp/b.json -H "Authorization: Bearer ${!v:-}" \
+                "https://api.github.com/repos/celo-org/optimism/pulls/${CIRCLE_PULL_REQUEST##*/}" || true
+              head -1 /tmp/h.txt
+              grep -iE '^(x-github-sso|x-ratelimit-remaining|x-accepted-github-permissions|x-oauth-scopes|github-authentication-token-expiration):' /tmp/h.txt || true
+              jq -r '"message: \(.message // "none")  doc: \(.documentation_url // "none")"' /tmp/b.json || true
+            done
+            exit 1
             echo "export BASE_REVISION=$TARGET_BRANCH" >> "$BASH_ENV"
           working_directory: packages/contracts-bedrock
       # Change-detection patterns live in routing.yml (change_patterns.any and
