@@ -416,7 +416,12 @@ func TestEspressoClearStateSkipsAfterConcurrentReset(t *testing.T) {
 		batcher.clearState(ctx)
 	}()
 	receiveTestValue(t, rpc.entered)
-	requireEspressoStreamerLocked(t, batcher)
+	requireEspressoStreamerUnlocked(t, batcher)
+	resetAvailable := batcher.espressoResetMutex.TryLock()
+	if resetAvailable {
+		batcher.espressoResetMutex.Unlock()
+	}
+	require.False(t, resetAvailable, "the reset must retain ownership while its RPC is pending")
 
 	requested := make(chan struct{})
 	done := make(chan struct{})
@@ -442,7 +447,8 @@ func TestEspressoLoaderResetWaitsForInFlightBatch(t *testing.T) {
 	batch11, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
 	peek := newLoadingBarrier()
 	advance := newLoadingBarrier()
-	streamer := &gatedLoadingStreamer{batch: batch11, onPeek: peek.wait, onAdvance: advance.wait}
+	position := newLoadingBarrier()
+	streamer := &gatedLoadingStreamer{batch: batch11, onPeek: peek.wait, onAdvance: advance.wait, onPosition: position.wait}
 	batcher.espressoSession = &espressoSession{streamer: streamer}
 	resetStatus := *status
 	resetStatus.LocalSafeL2 = eth.L2BlockRef{
@@ -457,7 +463,7 @@ func TestEspressoLoaderResetWaitsForInFlightBatch(t *testing.T) {
 
 	loaded := make(chan struct{})
 	var result espressoLoadResult
-	t.Cleanup(func() { peek.release(); advance.release(); receiveTestValue(t, loaded) })
+	t.Cleanup(func() { peek.release(); advance.release(); position.release(); receiveTestValue(t, loaded) })
 	go func() {
 		defer close(loaded)
 		result = batcher.espressoLoadBatch(t.Context(), status, 0)
@@ -473,7 +479,7 @@ func TestEspressoLoaderResetWaitsForInFlightBatch(t *testing.T) {
 
 	reset := make(chan struct{})
 	resetStarted := make(chan struct{})
-	t.Cleanup(func() { peek.release(); advance.release(); receiveTestValue(t, reset) })
+	t.Cleanup(func() { peek.release(); advance.release(); position.release(); receiveTestValue(t, reset) })
 	go func() {
 		defer close(reset)
 		close(resetStarted)
@@ -482,6 +488,10 @@ func TestEspressoLoaderResetWaitsForInFlightBatch(t *testing.T) {
 	receiveTestValue(t, resetStarted)
 	advance.release()
 	receiveTestValue(t, loaded)
+	// The final clear and re-anchor must still exclude batch loading.
+	receiveTestValue(t, position.entered)
+	requireEspressoStreamerLocked(t, batcher)
+	position.release()
 	receiveTestValue(t, reset)
 
 	require.Equal(t, espressoLoadAdded, result)
@@ -538,38 +548,37 @@ func TestEspressoPendingResetInvalidatesLoadingAndReconciliation(t *testing.T) {
 			t.Cleanup(func() { cancelReset(); rpc.release(); receiveTestValue(t, reset) })
 			go func() { defer close(reset); batcher.clearState(resetCtx) }()
 			receiveTestValue(t, rpc.entered)
-			requireEspressoStreamerLocked(t, batcher)
+			requireEspressoStreamerUnlocked(t, batcher)
 
-			loaded := make(chan struct{})
-			loadStarted := make(chan struct{})
+			checked := make(chan struct{})
 			var result espressoLoadResult
-			t.Cleanup(func() { cancelReset(); rpc.release(); receiveTestValue(t, loaded) })
-			go func() {
-				defer close(loaded)
-				close(loadStarted)
-				result = batcher.espressoLoadBatch(t.Context(), status, 0)
-			}()
-			reconciled := make(chan struct{})
-			syncStarted := make(chan struct{})
 			var skipDrain bool
-			t.Cleanup(func() { cancelReset(); rpc.release(); receiveTestValue(t, reconciled) })
+			t.Cleanup(func() { cancelReset(); rpc.release(); receiveTestValue(t, checked) })
 			go func() {
-				defer close(reconciled)
-				close(syncStarted)
+				defer close(checked)
+				result = batcher.espressoLoadBatch(t.Context(), status, 0)
 				skipDrain = batcher.espressoSyncChannelManager(status, 0)
 			}()
-			receiveTestValue(t, loadStarted)
-			receiveTestValue(t, syncStarted)
+			// Both operations must return while the reset RPC is still blocked:
+			// pending-reset exclusion must not depend on holding the mutex.
+			receiveTestValue(t, checked)
+			require.Equal(t, espressoLoadStop, result)
+			require.True(t, skipDrain)
+			require.Zero(t, streamer.peekCalls)
+			require.Zero(t, streamer.advanceCalls)
+			require.Zero(t, batcher.prevCurrentL1)
+			require.Zero(t, batcher.espressoClearEpoch, "the pending reset has not changed state yet")
+
 			if scenario == "cancellation" {
 				cancelReset()
 			}
 			rpc.release()
 			receiveTestValue(t, reset)
-			receiveTestValue(t, loaded)
-			receiveTestValue(t, reconciled)
 
-			require.Equal(t, espressoLoadStop, result)
-			require.True(t, skipDrain)
+			// Completion must still invalidate the pre-reset snapshot after the
+			// pending marker has been removed, including on cancellation.
+			require.Equal(t, espressoLoadStop, batcher.espressoLoadBatch(t.Context(), status, 0))
+			require.True(t, batcher.espressoSyncChannelManager(status, 0))
 			require.Zero(t, streamer.peekCalls, "loading cannot inspect a candidate using the pre-reset snapshot")
 			require.Zero(t, streamer.advanceCalls)
 			if scenario == "cancellation" {
@@ -618,44 +627,70 @@ func TestEspressoReconciliationHoldsStreamerLock(t *testing.T) {
 }
 
 func TestEspressoLoadingLoopInvalidatesSnapshotFetchedDuringReset(t *testing.T) {
-	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
-	oldStatus := *status
-	oldStatus.LocalSafeL2 = eth.L2BlockRef{
-		Number: 12, Hash: common.Hash{0xff}, L1Origin: status.LocalSafeL2.L1Origin,
+	for _, phase := range []string{"completed", "pending"} {
+		t.Run(phase, func(t *testing.T) {
+			batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
+			oldStatus := *status
+			oldStatus.LocalSafeL2 = eth.L2BlockRef{
+				Number: 12, Hash: common.Hash{0xff}, L1Origin: status.LocalSafeL2.L1Origin,
+			}
+			replacement, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
+			require.NoError(t, batcher.channelMgr.AddL2Block(block11))
+			streamer := &gatedLoadingStreamer{}
+			batcher.espressoSession = &espressoSession{streamer: streamer}
+			ctx, cancel := context.WithCancel(t.Context())
+			firstStatus := newLoadingBarrier()
+			resetRPC := newLoadingBarrier()
+			endpoints.rollupClient.Mock.On("SyncStatus").Return(&oldStatus, nil).Once().
+				Run(func(mock.Arguments) { firstStatus.wait() })
+			endpoints.rollupClient.Mock.On("SyncStatus").Return(status, nil).Once().
+				Run(func(mock.Arguments) { resetRPC.wait() })
+			// Hold later ticks until cancellation so they cannot obscure what happened
+			// to the snapshot that was already in flight when the reset landed.
+			endpoints.rollupClient.Mock.On("SyncStatus").Return((*eth.SyncStatus)(nil), context.Canceled).
+				Run(func(mock.Arguments) { <-ctx.Done() })
+
+			var wg sync.WaitGroup
+			wg.Add(1)
+			published := make(chan pubInfo, 1)
+			done := make(chan struct{})
+			t.Cleanup(func() { firstStatus.release(); resetRPC.release(); cancel(); receiveTestValue(t, done) })
+			go batcher.espressoBatchLoadingLoop(ctx, &wg, published, make(chan int64, 1))
+			go func() { wg.Wait(); close(done) }()
+			receiveTestValue(t, firstStatus.entered)
+
+			resetCtx, cancelReset := context.WithCancel(t.Context())
+			reset := make(chan struct{})
+			t.Cleanup(func() { cancelReset(); firstStatus.release(); resetRPC.release(); cancel(); receiveTestValue(t, reset) })
+			go func() { defer close(reset); batcher.clearState(resetCtx) }()
+			receiveTestValue(t, resetRPC.entered)
+
+			if phase == "pending" {
+				// Finish the in-flight tick with its scripted status, then stop the
+				// loop while the independent reset is still waiting for its RPC.
+				cancel()
+				firstStatus.release()
+				receiveTestValue(t, done)
+				require.Empty(t, published, "a pending reset must not signal publication of old buffered work")
+				resetRPC.release()
+				receiveTestValue(t, reset)
+			} else {
+				resetRPC.release()
+				receiveTestValue(t, reset)
+				streamer.setBatch(replacement)
+				firstStatus.release()
+				receiveTestValue(t, published)
+				cancel()
+				receiveTestValue(t, done)
+			}
+
+			require.Zero(t, streamer.peekCalls, "a reset during SyncStatus must invalidate that tick before draining")
+			require.Zero(t, streamer.advanceCalls)
+			require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions,
+				"the stale safe head must not replace the reset's canonical cursor")
+			require.Empty(t, batcher.channelMgr.blocks)
+			require.EqualValues(t, 1, batcher.espressoClearEpoch)
+			requireEspressoStreamerUnlocked(t, batcher)
+		})
 	}
-	replacement, _ := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-	streamer := &gatedLoadingStreamer{}
-	batcher.espressoSession = &espressoSession{streamer: streamer}
-	ctx, cancel := context.WithCancel(t.Context())
-	firstStatus := newLoadingBarrier()
-	endpoints.rollupClient.Mock.On("SyncStatus").Return(&oldStatus, nil).Once().Run(func(mock.Arguments) { firstStatus.wait() })
-	endpoints.rollupClient.Mock.On("SyncStatus").Return(status, nil).Once()
-	// Hold later ticks until cancellation so they cannot obscure what happened
-	// to the snapshot that was already in flight when the reset landed.
-	endpoints.rollupClient.Mock.On("SyncStatus").Return((*eth.SyncStatus)(nil), context.Canceled).
-		Run(func(mock.Arguments) { <-ctx.Done() })
-
-	var wg sync.WaitGroup
-	wg.Add(1)
-	published := make(chan pubInfo, 1)
-	done := make(chan struct{})
-	t.Cleanup(func() { firstStatus.release(); cancel(); receiveTestValue(t, done) })
-	go batcher.espressoBatchLoadingLoop(ctx, &wg, published, make(chan int64, 1))
-	go func() { wg.Wait(); close(done) }()
-	receiveTestValue(t, firstStatus.entered)
-
-	batcher.clearState(t.Context())
-	streamer.setBatch(replacement)
-	firstStatus.release()
-	receiveTestValue(t, published)
-	cancel()
-	receiveTestValue(t, done)
-
-	require.Zero(t, streamer.peekCalls, "a reset during SyncStatus must invalidate that tick before draining")
-	require.Zero(t, streamer.advanceCalls)
-	require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions,
-		"the stale safe head must not replace the reset's canonical cursor")
-	require.Empty(t, batcher.channelMgr.blocks)
-	require.EqualValues(t, 1, batcher.espressoClearEpoch)
-	requireEspressoStreamerUnlocked(t, batcher)
 }
