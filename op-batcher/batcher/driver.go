@@ -1010,9 +1010,7 @@ func (l *BatchSubmitter) publishTxToL1(ctx context.Context, queue *txmgr.Queue[t
 
 	// Collect next transaction data. This pulls data out of the channel, so we need to make sure
 	// to put it back if ever da or txmgr requests fail, by calling l.recordFailedDARequest/recordFailedTx.
-	l.channelMgrMutex.Lock()
-	txdata, err := l.channelMgr.TxData(l1tip.ID(), params.IsThrottling(), pi)
-	l.channelMgrMutex.Unlock()
+	txdata, err := l.txDataForPublication(l1tip.ID(), params.IsThrottling(), pi)
 
 	if err == io.EOF {
 		l.Log.Trace("No transaction data available")
@@ -1026,6 +1024,24 @@ func (l *BatchSubmitter) publishTxToL1(ctx context.Context, queue *txmgr.Queue[t
 		return fmt.Errorf("BatchSubmitter.sendTransaction failed: %w", err)
 	}
 	return nil
+}
+
+// txDataForPublication excludes new channel consumption during a pending
+// Espresso reset, including publication triggered by an earlier signal.
+func (l *BatchSubmitter) txDataForPublication(l1Head eth.BlockID, isThrottling bool, pi pubInfo) (txData, error) {
+	l.espressoStreamerMutex.Lock()
+	paused := l.Config.Espresso.Enabled && l.espressoResetPending
+	if !paused {
+		l.channelMgrMutex.Lock()
+	}
+	// Release the streamer lock before TxData can make a gas-price RPC.
+	l.espressoStreamerMutex.Unlock()
+
+	if paused {
+		return emptyTxData, io.EOF
+	}
+	defer l.channelMgrMutex.Unlock()
+	return l.channelMgr.TxData(l1Head, isThrottling, pi)
 }
 
 func (l *BatchSubmitter) safeL1Origin(ctx context.Context) (eth.BlockID, error) {

@@ -8,6 +8,8 @@ package batcher
 
 import (
 	"context"
+	"errors"
+	"io"
 	"math/big"
 	"sync"
 	"testing"
@@ -20,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum-optimism/optimism/op-service/eth"
+	"github.com/ethereum-optimism/optimism/op-service/txmgr"
+	txmgrmocks "github.com/ethereum-optimism/optimism/op-service/txmgr/mocks"
 )
 
 // loadingTestStreamer leaves the current batch in place until it is advanced.
@@ -592,6 +596,92 @@ func TestEspressoPendingResetInvalidatesLoadingAndReconciliation(t *testing.T) {
 			require.Empty(t, batcher.channelMgr.blocks)
 			require.Equal(t, common.Hash{}, batcher.channelMgr.tip)
 			require.EqualValues(t, 1, batcher.espressoClearEpoch)
+			requireEspressoStreamerUnlocked(t, batcher)
+		})
+	}
+}
+
+func TestEspressoPendingResetExcludesPublication(t *testing.T) {
+	for _, mode := range []struct {
+		name    string
+		enabled bool
+	}{
+		{name: "Espresso enabled", enabled: true},
+		{name: "Espresso disabled", enabled: false},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
+			batcher.Config.Espresso.Enabled = mode.enabled
+			batcher.L1Client = &fakeL1Client{}
+			// Route accidental send-path entry to the buffered auth-error receipt.
+			batcher.batchAuth = nil
+			if mode.enabled {
+				batcher.espressoSession = &espressoSession{streamer: &loadingTestStreamer{}}
+			}
+			cfg := defaultTestChannelConfig()
+			cfg.CompressorConfig.TargetOutputSize = 1 // Produce a frame on the first block.
+			batcher.channelMgr = NewChannelManager(batcher.Log, batcher.Metr, cfg, batcher.RollupConfig)
+			_, oldBlock := newEspressoLoadingBatch(t, batcher, 11, common.Hash{0xff})
+			require.NoError(t, batcher.channelMgr.AddL2Block(oldBlock))
+			oldChannel, err := batcher.channelMgr.getReadyChannel(status.HeadL1.ID(), pubInfo{})
+			require.NoError(t, err)
+			require.True(t, oldChannel.HasTxData(), "publication must have ready work before the reset")
+			pendingFrames := oldChannel.PendingFrames()
+
+			// TxData can query gas prices. Its admission lock must be released
+			// before that RPC, even when Espresso is enabled.
+			gasPricer := txmgrmocks.NewTxManager(t)
+			gasPricer.On("SuggestGasPriceCaps", mock.Anything).
+				Return(nil, nil, nil, nil, errors.New("gas quote unavailable")).
+				Run(func(mock.Arguments) { requireEspressoStreamerUnlocked(t, batcher) })
+			batcher.channelMgr.cfgProvider = NewDynamicEthChannelConfig(
+				batcher.Log, batcher.Config.NetworkTimeout, gasPricer, cfg, cfg)
+
+			rpc := newLoadingBarrier()
+			endpoints.rollupClient.Mock.On("SyncStatus").Return(status, nil).Once().
+				Run(func(mock.Arguments) { rpc.wait() })
+			resetCtx, cancelReset := context.WithCancel(t.Context())
+			reset := make(chan struct{})
+			t.Cleanup(func() { cancelReset(); rpc.release(); receiveTestValue(t, reset) })
+			go func() { defer close(reset); batcher.clearState(resetCtx) }()
+			receiveTestValue(t, rpc.entered)
+			requireEspressoStreamerUnlocked(t, batcher)
+			require.True(t, batcher.espressoResetPending)
+
+			receipts := make(chan txmgr.TxReceipt[txRef], 1)
+			checked := make(chan struct{})
+			var extracted txData
+			var publicationErr error
+			t.Cleanup(func() { cancelReset(); rpc.release(); receiveTestValue(t, checked) })
+			go func() {
+				defer close(checked)
+				if mode.enabled {
+					publicationErr = batcher.publishTxToL1(t.Context(), nil, receipts, nil, pubInfo{})
+				} else {
+					extracted, publicationErr = batcher.txDataForPublication(status.HeadL1.ID(), false, pubInfo{})
+				}
+			}()
+			receiveTestValue(t, checked)
+			if mode.enabled {
+				require.ErrorIs(t, publicationErr, io.EOF)
+				require.Equal(t, pendingFrames, oldChannel.PendingFrames(), "a pending reset must preserve old frames")
+				require.Empty(t, receipts, "excluded publication must not reach the Espresso send path")
+				gasPricer.AssertNotCalled(t, "SuggestGasPriceCaps", mock.Anything)
+			} else {
+				require.NoError(t, publicationErr, "the shared pending flag must not block non-Espresso publication")
+				require.Positive(t, extracted.Len())
+				require.Less(t, oldChannel.PendingFrames(), pendingFrames)
+			}
+
+			rpc.release()
+			receiveTestValue(t, reset)
+			require.False(t, batcher.espressoResetPending)
+			_, freshBlock := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
+			require.NoError(t, batcher.channelMgr.AddL2Block(freshBlock))
+			extracted, err = batcher.txDataForPublication(status.HeadL1.ID(), false, pubInfo{})
+			require.NoError(t, err, "publication must resume with canonical work after reset")
+			require.Positive(t, extracted.Len())
+			gasPricer.AssertCalled(t, "SuggestGasPriceCaps", mock.Anything)
 			requireEspressoStreamerUnlocked(t, batcher)
 		})
 	}
