@@ -1020,9 +1020,7 @@ func (l *BatchSubmitter) publishTxToL1(ctx context.Context, queue *txmgr.Queue[t
 	// transaction's inclusion block. A transaction built on the final pre-Amsterdam head may use
 	// the pre-Amsterdam comparison even if it lands in the first Amsterdam block. This only affects
 	// DA selection; the transaction gas limit accounts for both floor schedules.
-	l.channelMgrMutex.Lock()
-	txdata, err := l.channelMgr.TxData(l1tip, params.IsThrottling(), pi)
-	l.channelMgrMutex.Unlock()
+	txdata, err := l.txDataForPublication(l1tip.ID(), params.IsThrottling(), pi)
 
 	if err == io.EOF {
 		l.Log.Trace("No transaction data available")
@@ -1036,6 +1034,24 @@ func (l *BatchSubmitter) publishTxToL1(ctx context.Context, queue *txmgr.Queue[t
 		return fmt.Errorf("BatchSubmitter.sendTransaction failed: %w", err)
 	}
 	return nil
+}
+
+// txDataForPublication excludes new channel consumption during a pending
+// Espresso reset, including publication triggered by an earlier signal.
+func (l *BatchSubmitter) txDataForPublication(l1Head eth.BlockID, isThrottling bool, pi pubInfo) (txData, error) {
+	l.espressoStreamerMutex.Lock()
+	paused := l.Config.Espresso.Enabled && l.espressoResetPending
+	if !paused {
+		l.channelMgrMutex.Lock()
+	}
+	// Release the streamer lock before TxData can make a gas-price RPC.
+	l.espressoStreamerMutex.Unlock()
+
+	if paused {
+		return emptyTxData, io.EOF
+	}
+	defer l.channelMgrMutex.Unlock()
+	return l.channelMgr.TxData(l1Head, isThrottling, pi)
 }
 
 func (l *BatchSubmitter) safeL1Origin(ctx context.Context) (eth.BlockID, error) {
