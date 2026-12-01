@@ -67,14 +67,14 @@ type resetTestSyncResult struct {
 
 // newResetRPCTest exposes RPC requests and replies without using the network.
 // It is called inside a synctest bubble so retries and deadlines use fake time.
-func newResetRPCTest(t *testing.T) (*BatchSubmitter, *reanchorTestStreamer, <-chan context.Context, chan<- resetTestSyncResult) {
+func newResetRPCTest(t *testing.T) (*BatchSubmitter, *loadingTestStreamer, <-chan context.Context, chan<- resetTestSyncResult) {
 	t.Helper()
 	batcher, _ := setup(t, nil)
 	batcher.Config.NetworkTimeout = time.Second
 	batcher.espressoClearEpoch = 7
 	batcher.channelMgr.l1OriginLastSubmittedChannel = eth.BlockID{Number: 30, Hash: common.Hash{30}}
 	require.NoError(t, batcher.channelMgr.AddL2Block(newMiniL2Block(0)))
-	streamer := &reanchorTestStreamer{}
+	streamer := &loadingTestStreamer{}
 	batcher.espressoSession = &espressoSession{streamer: streamer}
 	requests := make(chan context.Context, 4)
 	replies := make(chan resetTestSyncResult)
@@ -97,11 +97,12 @@ func newResetRPCTest(t *testing.T) (*BatchSubmitter, *reanchorTestStreamer, <-ch
 	return batcher, streamer, requests, replies
 }
 
-// requirePendingResetState checks that a pending reset keeps the streamer locked
-// and preserves the fixture's queued block, origin, epoch, and cursor.
-func requirePendingResetState(t *testing.T, batcher *BatchSubmitter, streamer *reanchorTestStreamer, tip common.Hash, origin eth.BlockID, epoch uint64) {
+// requirePendingResetState checks that a pending reset releases the streamer lock
+// while preserving the fixture's channel-manager block, origin, epoch, and cursor.
+func requirePendingResetState(t *testing.T, batcher *BatchSubmitter, streamer *loadingTestStreamer, tip common.Hash, origin eth.BlockID, epoch uint64) {
 	t.Helper()
-	requireEspressoStreamerLocked(t, batcher)
+	requireEspressoStreamerUnlocked(t, batcher)
+	require.True(t, batcher.espressoResetPending)
 	require.Equal(t, tip, batcher.channelMgr.tip)
 	require.Len(t, batcher.channelMgr.blocks, 1)
 	require.Equal(t, origin, batcher.channelMgr.l1OriginLastSubmittedChannel)
@@ -432,25 +433,35 @@ func TestEspressoClearStateRetriesWithoutPartialReset(t *testing.T) {
 					require.ErrorIs(t, rpcCtx.Err(), context.DeadlineExceeded)
 					require.NoError(t, ctx.Err(), "an RPC deadline must not cancel the whole reset")
 				}
+				requireEspressoStreamerUnlocked(t, batcher)
+				require.True(t, batcher.espressoResetPending)
+				status := &eth.SyncStatus{
+					HeadL1:    eth.L1BlockRef{Number: 60},
+					CurrentL1: eth.L1BlockRef{Number: 60},
+					LocalSafeL2: eth.L2BlockRef{
+						Number: 100, Hash: common.Hash{100},
+						L1Origin: eth.BlockID{Number: 50, Hash: common.Hash{50}},
+					},
+					UnsafeL2: eth.L2BlockRef{Number: 101, Hash: common.Hash{101}},
+				}
+				require.Equal(t, espressoLoadStop, batcher.espressoLoadBatch(ctx, status, oldEpoch))
+				require.True(t, batcher.espressoSyncChannelManager(status, oldEpoch))
+				require.Zero(t, streamer.peekCalls, "loading must stay paused between reset retries")
+				require.Zero(t, batcher.prevCurrentL1, "pending reset must exclude reconciliation")
 				requirePendingResetState(t, batcher, streamer, oldTip, oldOrigin, oldEpoch)
 
 				// Advance the real retry ticker without waiting five wall-clock seconds.
 				time.Sleep(5 * time.Second)
 				<-requests
-				safe := eth.L2BlockRef{
-					Number: 100, Hash: common.Hash{100},
-					L1Origin: eth.BlockID{Number: 50, Hash: common.Hash{50}},
-				}
-				replies <- resetTestSyncResult{status: &eth.SyncStatus{
-					HeadL1: eth.L1BlockRef{Number: 60}, LocalSafeL2: safe,
-				}}
+				replies <- resetTestSyncResult{status: status}
 				<-done
 
 				require.Empty(t, batcher.channelMgr.blocks)
 				require.Zero(t, batcher.channelMgr.tip)
-				require.Equal(t, safe.L1Origin, batcher.channelMgr.l1OriginLastSubmittedChannel)
-				require.Equal(t, []eth.L2BlockRef{safe}, streamer.positions)
+				require.Equal(t, status.LocalSafeL2.L1Origin, batcher.channelMgr.l1OriginLastSubmittedChannel)
+				require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions)
 				require.Equal(t, oldEpoch+1, batcher.espressoClearEpoch)
+				require.False(t, batcher.espressoResetPending)
 				require.Empty(t, requests, "the reset must succeed on its first retry")
 				requireEspressoStreamerUnlocked(t, batcher)
 			})
@@ -458,7 +469,7 @@ func TestEspressoClearStateRetriesWithoutPartialReset(t *testing.T) {
 	}
 }
 
-// Cancelling a reset during its RPC or retry wait must release the streamer lock,
+// Cancelling a reset during its RPC or retry wait must release reset ownership,
 // stop retries, and invalidate stale snapshots without inventing a re-anchor target.
 func TestEspressoClearStateCancellationReleasesStreamer(t *testing.T) {
 	for _, phase := range []string{"during RPC", "between retries"} {
@@ -492,9 +503,12 @@ func TestEspressoClearStateCancellationReleasesStreamer(t *testing.T) {
 				require.Zero(t, batcher.channelMgr.tip)
 				require.Zero(t, batcher.channelMgr.l1OriginLastSubmittedChannel)
 				require.Equal(t, oldEpoch+1, batcher.espressoClearEpoch, "cancellation must invalidate stale snapshots")
+				require.False(t, batcher.espressoResetPending)
 				require.Empty(t, streamer.positions, "cancellation must not invent a re-anchor target")
 				require.Empty(t, requests, "cancellation must stop retries")
 				requireEspressoStreamerUnlocked(t, batcher)
+				require.True(t, batcher.espressoResetMutex.TryLock(), "cancellation must release reset ownership")
+				batcher.espressoResetMutex.Unlock()
 			})
 		})
 	}
