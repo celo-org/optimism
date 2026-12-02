@@ -2919,6 +2919,7 @@ contract OptimismPortal2_FinalizeWithdrawalTransaction_L1CDMCallFails_Test is Op
     /// @notice Tests that finalizing reverts when the messenger call fails, and that the same
     ///         withdrawal finalizes once the call succeeds.
     function test_finalizeWithdrawalTransaction_l1CrossDomainMessengerCallFails_reverts() external {
+        skipIfDevFeatureEnabled(DevFeatures.OPTIMISM_PORTAL_INTEROP);
         optimismPortal2.proveWithdrawalTransaction(_defaultTx, _proposedGameIndex, _outputRootProof, _withdrawalProof);
         game.resolveClaim(0, 0);
         game.resolve();
