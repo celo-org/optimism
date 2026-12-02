@@ -36,7 +36,7 @@ type cgtV2NetworkParams struct {
 var cgtV2Networks = map[uint64]cgtV2NetworkParams{
 	params.CeloMainnetChainID: {bridge: cgtV2TemporaryL1Bridge, totalSupply: cgtV2TotalSupply, bundle: cgtV2MainnetBundle},
 	params.CeloSepoliaChainID: {bridge: cgtV2TemporaryL1Bridge, totalSupply: cgtV2TotalSupply, bundle: cgtV2SepoliaBundle},
-	params.CeloChaosChainID:   {bridge: cgtV2TemporaryL1Bridge, totalSupply: cgtV2TotalSupply, bundle: cgtV2ChaosBundle},
+	params.CeloChaosChainID:   {bridge: common.HexToAddress("0x3331b21980d37e1d83055bdfed9a949d213910ec"), totalSupply: cgtV2TotalSupply, bundle: cgtV2ChaosBundle},
 }
 
 // Synthetic profile matching the frozen contract/NUT fixtures, not a production default.
@@ -66,7 +66,7 @@ func (p cgtV2NetworkParams) reserveSeed(migratedAmount *big.Int) (*big.Int, bool
 	return supply.Sub(supply, migratedAmount), true
 }
 
-// Synthetic chain 1337 only. Production NUT bundles remain unresolved.
+// Synthetic chain 1337 only.
 // Provenance and cross-client vectors are stored beside this fixture.
 //
 //go:embed testdata/cgtv2/cgtv2-fixture-nut-bundle.json
