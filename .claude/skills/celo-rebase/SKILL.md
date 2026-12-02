@@ -1,6 +1,6 @@
 ---
 name: celo-rebase
-description: Rebase Celo's fork onto a newer upstream OP Stack release. Covers choosing a base that matches the op-geth fork, history cleanup, the rebase pass with per-commit linting, conflict resolution (incl. CircleCI/workflows and modify/delete), op-geth dependency + contract snapshot/semver + rust Cargo.lock regeneration, whole-branch build/lint verification, and publishing the new celo-rebase-XX branch. Use when starting or continuing a Celo rebase, resolving rebase conflicts, or asked to "do the next rebase".
+description: Rebase Celo's fork onto a newer upstream OP Stack release. Covers choosing a base that matches the op-geth fork, history cleanup, the rebase pass with per-commit linting, conflict resolution (incl. CI workflows and modify/delete), op-geth dependency + contract snapshot/semver + rust Cargo.lock regeneration, whole-branch build/lint verification, and publishing the new celo-rebase-XX branch. Use when starting or continuing a Celo rebase, resolving rebase conflicts, or asked to "do the next rebase".
 ---
 
 # Celo Rebase
@@ -249,9 +249,8 @@ just clean && forge clean
 
 Also regenerate the **NUT (network-upgrade-transaction) upgrade bundle** — a separate snapshot
 (`snapshots/upgrades/current-upgrade-bundle.json`) that embeds predeploy implementation bytecode,
-so it goes stale whenever celo's contract bytecode changes. The `nut-bundle` check in
-`contracts-bedrock-checks-fast-feature-tests` runs `just nut-bundle-check` (regenerate + `git diff
---exit-code`), so a stale snapshot fails CI:
+so it goes stale whenever celo's contract bytecode changes. CI does not check it; `just
+nut-bundle-check` (regenerate + `git diff --exit-code`) does:
 
 ```bash
 cd packages/contracts-bedrock/
@@ -268,45 +267,21 @@ Treat `rust/Cargo.lock` like a generated file: don't hand-merge it. Take HEAD (`
 regenerate after the rebase (`cargo update -p <pkg>` for a specific bump, or let `cargo build`
 update it), then verify `cargo metadata --locked` and `cargo deny`.
 
-### CircleCI / GitHub workflows
+### CI workflows
 
-Upstream restructures CI heavily, so most `.circleci/*` and `.github/workflows/*` commits conflict.
-Strategy: keep config **valid now**, do a dedicated CI reconciliation PR **after** the rebase
-lands. For each CI conflict, **check whether celo's change can be applied to the upstream-modified
-workflow** and port the intent where feasible:
+Celo's CI is `.github/workflows/ci.yaml`. The Celo branch deletes upstream's `.circleci/`, so:
 
-- celo disabled/removed a workflow upstream still has → re-apply the disable (`when: false` / delete)
-  in the new structure.
-- celo skipped a job upstream renamed/moved → comment it out in the new location **and** comment out
-  its entries in any `requires:` / required-gate fan-ins (a `requires:` on a non-scheduled job is an
-  invalid CircleCI config).
-- upstream deleted a workflow celo also wanted gone → keep it deleted (`git rm`).
-- if porting cleanly is hard (deep restructure), take upstream for that conflict and note it for the
-  follow-up PR.
+- upstream modified a file celo deleted (modify/delete) → keep it deleted (`git rm`).
+- upstream added `.circleci/` files → delete them in the commit that removes the rest.
+- celo's own workflows (`ci.yaml`, `docker-*`, `backfill-attest.yaml`) conflict → port celo's
+  intent onto upstream's change.
 
-Validate after editing: `circleci config validate` and `actionlint`/`yamllint` if installed,
-otherwise at least parse the YAML (`ruby -ryaml -e 'YAML.load_file(ARGV[0])' FILE`).
+Check that the packages and tests `ci.yaml` names (`GO_PACKAGES`, the op-e2e packages, the
+BatchAuthenticator forge test) still exist. Tool versions come from `mise.toml`. Validate workflow
+edits with `actionlint`.
 
-**Bump the base-branch references on every rebase.** CI works out the branch a PR is compared
-against at run time, from the PR's target branch (`scripts/ops/get-target-branch.sh` in
-`packages/contracts-bedrock`), and uses it for change detection and for the `op-reth-compact-codec`
-base. Two places still name the branch:
-
-- The non-PR fallback `TARGET_BRANCH` in `packages/contracts-bedrock/scripts/ops/get-target-branch.sh`
-  (upstream falls back to `develop`, a stale mirror here).
-- `diff_branch` of `semgrep-scan` in `.circleci/continue/main.yml` (semgrep's baseline). Keep the
-  `origin/` prefix: the bare branch name only resolves in CI while it is the default branch.
-
-Both name `celo-rebase-XX`, which exists only after publishing. While the rebase itself is under
-review, open its CI PR against a branch holding the bare upstream tag (`user/celo-rebase-XX-base`):
-the compact-codec check then compares against upstream's vectors, and an upstream codec change does
-not fail it.
-
-**The CircleCI orb.** `ethereum-optimism/circleci-utils` is private, so the config pins the
-`celo-org/circleci-utils` mirror. When upstream bumps the orb version, publish the same version to
-the mirror before CI can start: check out upstream's `orb/<version>` tag, then
-`circleci orb pack orb/src > o.yml && circleci orb validate o.yml &&
-circleci orb publish o.yml celo-org/circleci-utils@<version>` (log in with `circleci auth login`).
+Bump the fallback `TARGET_BRANCH` in `packages/contracts-bedrock/scripts/ops/get-target-branch.sh`
+to the new `celo-rebase-XX` (`just semver-diff-check` diffs against it).
 
 ## Avoiding and fixing breakage when editing history
 
