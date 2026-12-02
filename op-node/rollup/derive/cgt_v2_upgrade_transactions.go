@@ -110,8 +110,6 @@ var cgtV2Intents = [...]string{
 
 // Fixture gas limits: seven 6M deployments, ten 500k direct calls,
 // and 100k reserve funding. The v6 ProxyAdmin remains unchanged.
-// TODO(celo-org/celo-blockchain-planning#1466): calibrate limits against final contracts and production state,
-// then update the bundle and matching Go/Rust group allowances.
 const cgtV2FundingGas uint64 = 100_000
 const cgtV2UpgradeGas uint64 = 47_100_000
 
