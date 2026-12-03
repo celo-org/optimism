@@ -204,7 +204,7 @@ contract MigrateV1V2 is Script {
         if (!portal.paused()) {
             console.log("WARN portal is not paused; withdrawal queue can still change before execution");
         } else {
-            console.log("OK  portal paused, withdrawal queue is frozen");
+            console.log("OK  portal paused; L2 can still start withdrawals until activation");
         }
 
         // The pause task writes celoPaused = true, so the guardian must pause the CSC beforehand.
