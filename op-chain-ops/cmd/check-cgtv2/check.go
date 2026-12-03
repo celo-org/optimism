@@ -13,7 +13,6 @@ import (
 	"github.com/ethereum-optimism/optimism/op-core/predeploys"
 	optypes "github.com/ethereum-optimism/optimism/op-core/types"
 	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
-	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -27,7 +26,6 @@ type bridgeConfig struct {
 	messenger common.Address
 	token     common.Address
 	l2Bridge  common.Address
-	gasLimit  uint64
 }
 
 func rpcState(ctx context.Context, client *rpc.Client, at *block, check stateCheck) ([]byte, error) {
@@ -99,20 +97,7 @@ func (c *checker) bridgeAt(ctx context.Context, at *block) (bridgeConfig, error)
 	if bridge.messenger == (common.Address{}) {
 		return bridge, errors.New("L1 bridge messenger is unset")
 	}
-	bridge.gasLimit, err = c.gasLimitAt(ctx, at)
-	return bridge, err
-}
-
-func (c *checker) gasLimitAt(ctx context.Context, at *block) (uint64, error) {
-	raw, err := l1Word(ctx, c.l1, at, getter(c.config.L1SystemConfigAddress, "gasLimit()"))
-	if err != nil {
-		return 0, err
-	}
-	gas := raw.Big()
-	if !gas.IsUint64() || gas.Sign() == 0 {
-		return 0, errors.New("invalid SystemConfig gas limit")
-	}
-	return bigs.Uint64Strict(gas), nil
+	return bridge, nil
 }
 
 func (c *checker) preflight(ctx context.Context) error {
@@ -150,9 +135,6 @@ func (c *checker) preflight(ctx context.Context) error {
 		return err
 	}
 	fmt.Printf("Static bundle hash %s\n", crypto.Keccak256Hash(static))
-	if plan.gasAllowance > ^uint64(0)-bridge.gasLimit {
-		return errors.New("activation block gas limit overflows")
-	}
 	parent, err := c.deploymentParent(ctx, plan)
 	if err != nil {
 		return err
@@ -183,7 +165,11 @@ func (c *checker) preflight(ctx context.Context) error {
 	next := *parent
 	next.Number++
 	next.Timestamp += hexutil.Uint64(c.config.BlockTime)
-	next.GasLimit = hexutil.Uint64(bridge.gasLimit + plan.gasAllowance)
+	baseGas := uint64(parent.GasLimit)
+	if plan.gasAllowance > ^uint64(0)-baseGas {
+		return errors.New("activation block gas limit overflows")
+	}
+	next.GasLimit = hexutil.Uint64(baseGas + plan.gasAllowance)
 	next.ParentBeaconBlockRoot = nil
 	sim, closeSimulation, err := c.newSimulation(ctx, parent, &next)
 	if err != nil {
@@ -437,8 +423,16 @@ func (c *checker) checkActivation(ctx context.Context, tx common.Hash, start uin
 		return err
 	}
 	prefix := append([]hexutil.Bytes{info}, deposits...)
+	parent, err := getBlock(ctx, c.l2, hexutil.EncodeUint64(uint64(b.Number)-1), false)
+	if err != nil {
+		return err
+	}
+	if parent.Hash != b.ParentHash {
+		return errors.New("L2 parent changed while checking activation")
+	}
 	expected := prefix
-	gas := bridge.gasLimit
+	baseGas := uint64(parent.GasLimit)
+	gas := baseGas
 	if !fallback {
 		expected = append(expected, plan.transactions...)
 		if plan.gasAllowance > ^uint64(0)-gas {
@@ -476,16 +470,9 @@ func (c *checker) checkActivation(ctx context.Context, tx common.Hash, start uin
 				return fmt.Errorf("upgrade deposit %d did not succeed in the activation block", i-len(prefix))
 			}
 		}
-		if err := c.checkNextGasLimit(ctx, b); err != nil {
+		if err := c.checkNextGasLimit(ctx, b, baseGas); err != nil {
 			return err
 		}
-	}
-	parent, err := getBlock(ctx, c.l2, hexutil.EncodeUint64(uint64(b.Number)-1), false)
-	if err != nil {
-		return err
-	}
-	if parent.Hash != b.ParentHash {
-		return errors.New("L2 parent changed while checking activation")
 	}
 	if c.verifier != nil {
 		verified, err := getBlock(ctx, c.verifier, b.numberTag(), false)
@@ -665,7 +652,7 @@ func checkPortalDrain(receipts types.Receipts, tx common.Hash, token, portal, br
 	return nil
 }
 
-func (c *checker) checkNextGasLimit(ctx context.Context, current *block) error {
+func (c *checker) checkNextGasLimit(ctx context.Context, current *block, baseGas uint64) error {
 	next, err := getBlock(ctx, c.l2, hexutil.EncodeUint64(uint64(current.Number)+1), true)
 	if err != nil {
 		return err
@@ -684,12 +671,8 @@ func (c *checker) checkNextGasLimit(ctx context.Context, current *block) error {
 	if origin.Hash != info.BlockHash {
 		return errors.New("next block's L1 origin is not canonical")
 	}
-	gas, err := c.gasLimitAt(ctx, origin)
-	if err != nil {
-		return err
-	}
-	if uint64(next.GasLimit) != gas {
-		return fmt.Errorf("next block gas limit %d did not return to %d", next.GasLimit, gas)
+	if uint64(next.GasLimit) != baseGas {
+		return fmt.Errorf("next block gas limit %d did not return to %d", next.GasLimit, baseGas)
 	}
 	return nil
 }

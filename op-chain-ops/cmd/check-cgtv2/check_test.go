@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -9,6 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	optypes "github.com/ethereum-optimism/optimism/op-core/types"
+	"github.com/ethereum-optimism/optimism/op-node/rollup"
+	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
+	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
@@ -17,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rpc"
 )
 
 func TestCheckPayloadRejectsMissingOrReorderedDeposits(t *testing.T) {
@@ -119,4 +124,46 @@ func TestFailureLogRejectsAlreadyActive(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(prefix+"required CGTv2 upgrade deposit 2 reverted or halted"), 0600))
 	require.NoError(t, checkFailureLog(path, parent))
 	require.Error(t, checkFailureLog(path, common.HexToHash("0x22")))
+}
+
+type gasLimitRPC struct {
+	blocks map[string]*block
+}
+
+func (s *gasLimitRPC) GetBlockByNumber(number string, _ bool) *block {
+	return s.blocks[number]
+}
+
+func (*gasLimitRPC) Call(_ map[string]any, _ rpc.BlockNumberOrHash) hexutil.Bytes {
+	return common.BigToHash(big.NewInt(60_000_000)).Bytes()
+}
+
+func gasLimitClient(t *testing.T, service *gasLimitRPC) *rpc.Client {
+	t.Helper()
+	server := rpc.NewServer()
+	require.NoError(t, server.RegisterName("eth", service))
+	t.Cleanup(server.Stop)
+	client := rpc.DialInProc(server)
+	t.Cleanup(client.Close)
+	return client
+}
+
+func TestNextGasLimitUsesL2Base(t *testing.T) {
+	origin := &block{Number: 40, Hash: common.Hash{1}}
+	current := &block{Number: 50, Hash: common.Hash{2}, GasLimit: 77_100_000}
+	next := &block{Number: 51, ParentHash: current.Hash, GasLimit: 30_000_000}
+	cfg := rollup.Config{}
+	l1Info, err := derive.L1InfoDeposit(&cfg, nil, eth.SystemConfig{}, 1,
+		eth.HeaderBlockInfoTrusted(origin.Hash, &types.Header{Number: big.NewInt(40), BaseFee: big.NewInt(1)}), 0)
+	require.NoError(t, err)
+	raw, err := json.Marshal(l1Info)
+	require.NoError(t, err)
+	next.Transactions = []json.RawMessage{raw}
+
+	c := &checker{
+		config: cfg,
+		l1:     gasLimitClient(t, &gasLimitRPC{blocks: map[string]*block{origin.numberTag(): origin}}),
+		l2:     gasLimitClient(t, &gasLimitRPC{blocks: map[string]*block{next.numberTag(): next}}),
+	}
+	require.NoError(t, c.checkNextGasLimit(t.Context(), current, 30_000_000))
 }
