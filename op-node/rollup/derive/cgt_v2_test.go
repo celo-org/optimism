@@ -216,13 +216,28 @@ func TestCgtV2ChaosUsesDeployedBridgeAndBundle(t *testing.T) {
 			require.Len(t, upgrades, len(cgtV2Intents)+1)
 			static, err := rlp.EncodeToBytes(upgrades[:len(cgtV2Intents)])
 			require.NoError(t, err)
-			require.Equal(t, common.HexToHash("0x355057a8ed6be52ee1f79961732cb29a7a72ba5e01bd32a3962a01c21b4de4b1"), crypto.Keccak256Hash(static))
+			initialHash := crypto.Keccak256Hash(static)
+			require.Equal(t, common.HexToHash("0x355057a8ed6be52ee1f79961732cb29a7a72ba5e01bd32a3962a01c21b4de4b1"), initialHash)
 			rawFunding := upgrades[len(cgtV2Intents)]
 			require.Equal(t, common.HexToHash(test.fundingHash), crypto.Keccak256Hash(rawFunding))
 			funding, err := optypes.UnmarshalDepositTx(rawFunding)
 			require.NoError(t, err)
 			require.Equal(t, reserve, funding.Mint)
 			require.Equal(t, reserve, funding.Value)
+
+			retry := &types.Log{
+				Address: bridge,
+				Topics:  []common.Hash{cgtV2RetryEvent, initialHash},
+				Data:    escrow.Data,
+			}
+			retryReceipts := optypes.FromGethReceipts(types.Receipts{{
+				Status: types.ReceiptStatusSuccessful,
+				Logs:   []*types.Log{retry},
+			}})
+			retryUpgrades, err := cgtV2UpgradeTransactionsFromReceipts(cfg, retryReceipts)
+			require.NoError(t, err)
+			require.Len(t, retryUpgrades, len(upgrades), "Chaos must recognize the initial bundle hash in retry requests")
+			require.Equal(t, upgrades, retryUpgrades)
 		})
 	}
 	gas, err := CgtV2UpgradeGas(cfg.L2ChainID)
