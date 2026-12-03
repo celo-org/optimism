@@ -161,7 +161,47 @@ func loadChecker(opts options) (*checker, error) {
 		return nil, fmt.Errorf("invalid rollup and execution configuration for the same OP Stack chain")
 	}
 	c.bundle, err = os.ReadFile(opts.bundle)
-	return c, err
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkCompiledActivationProfile(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *checker) checkCompiledActivationProfile() error {
+	profile, err := derive.CgtV2ProfileForChain(c.config.L2ChainID)
+	if err != nil {
+		return err
+	}
+	if profile == nil {
+		fmt.Fprintf(os.Stderr, "Warning: op-node activation profile was not checked for chain %s (no resolved profile in this build).\n", c.config.L2ChainID)
+		return nil
+	}
+	if c.bridge != profile.Bridge {
+		return fmt.Errorf("L1 bridge %s differs from the compiled CGTv2 profile's %s", c.bridge, profile.Bridge)
+	}
+	if c.supply.String() != profile.TotalSupply {
+		return fmt.Errorf("total supply %s differs from the compiled CGTv2 profile's %s", c.supply, profile.TotalSupply)
+	}
+	// Use zero reserve so the comparison depends only on the static deposits.
+	txs, _, err := derive.CgtV2UpgradeTransactionsFromBundle(c.bundle, c.supply, c.supply)
+	if err != nil {
+		return fmt.Errorf("read supplied CGTv2 bundle: %w", err)
+	}
+	have, err := staticBundleHash(txs[:len(txs)-1])
+	if err != nil {
+		return err
+	}
+	want, err := staticBundleHash(profile.StaticDeposits)
+	if err != nil {
+		return err
+	}
+	if have != want {
+		return fmt.Errorf("bundle hash %s differs from the compiled CGTv2 profile's %s", have, want)
+	}
+	return nil
 }
 
 func connect(ctx context.Context, url string, chainID *big.Int, role string) (*rpc.Client, error) {

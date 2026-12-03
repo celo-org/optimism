@@ -100,6 +100,14 @@ func (c *checker) bridgeAt(ctx context.Context, at *block) (bridgeConfig, error)
 	return bridge, nil
 }
 
+func staticBundleHash(deposits []hexutil.Bytes) (common.Hash, error) {
+	encoded, err := rlp.EncodeToBytes(deposits)
+	if err != nil {
+		return common.Hash{}, err
+	}
+	return crypto.Keccak256Hash(encoded), nil
+}
+
 func (c *checker) preflight(ctx context.Context) error {
 	l1, err := getBlock(ctx, c.l1, "latest", false)
 	if err != nil {
@@ -130,11 +138,11 @@ func (c *checker) preflight(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	static, err := rlp.EncodeToBytes(plan.transactions[:len(plan.transactions)-1])
+	hash, err := staticBundleHash(plan.transactions[:len(plan.transactions)-1])
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Static bundle hash %s\n", crypto.Keccak256Hash(static))
+	fmt.Printf("Static bundle hash %s\n", hash)
 	parent, err := c.deploymentParent(ctx, plan)
 	if err != nil {
 		return err

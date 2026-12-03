@@ -160,6 +160,36 @@ func cgtV2BundleGas(bundle *nutBundle) (uint64, error) {
 	return total, nil
 }
 
+// CgtV2Profile describes a compiled initial activation.
+type CgtV2Profile struct {
+	Bridge         common.Address
+	TotalSupply    string
+	StaticDeposits []hexutil.Bytes
+}
+
+// CgtV2ProfileForChain returns the compiled profile, or nil if it is unresolved.
+func CgtV2ProfileForChain(chainID *big.Int) (*CgtV2Profile, error) {
+	if chainID == nil || !chainID.IsUint64() {
+		return nil, nil
+	}
+	network, ok := cgtV2Params(bigs.Uint64Strict(chainID))
+	if !ok || network.bridge == (common.Address{}) || network.bridge == cgtV2TemporaryL1Bridge {
+		return nil, nil
+	}
+	bundle, err := readCgtV2NUTBundle(network.bundle)
+	if err != nil {
+		return nil, fmt.Errorf("read compiled CGTv2 bundle for chain %s: %w", chainID, err)
+	}
+	if len(bundle.Transactions) == 0 {
+		return nil, nil
+	}
+	txs, err := bundle.toDepositTransactions()
+	if err != nil {
+		return nil, err
+	}
+	return &CgtV2Profile{Bridge: network.bridge, TotalSupply: network.totalSupply, StaticDeposits: txs}, nil
+}
+
 // CgtV2UpgradeGas returns the selected network bundle's checked one-time allowance.
 func CgtV2UpgradeGas(chainID *big.Int) (uint64, error) {
 	if chainID == nil || !chainID.IsUint64() {

@@ -20,6 +20,8 @@ go run ./op-chain-ops/cmd/check-cgtv2 fallback "${COMMON[@]}" --l1-tx "$L1_MIGRA
 
 Set `CHECK_CGTV2_L1_TOKEN`, `CHECK_CGTV2_L2_TOKEN`, or `CHECK_CGTV2_VERIFIER_TOKEN` for Bearer authentication. `CHECK_CGTV2_RPC_TOKEN` applies to endpoints without a role-specific token. Use `--total-supply` in wei for a custom test network whose clients use a different supply. Pass `--start-l2` if the node only has block bodies after a checkpoint. `--verifier` adds an independent safe-chain comparison. The output identifies which nodes were checked.
 
+If the build has a resolved op-node activation profile, the supplied bridge, static bundle hash and total supply must match it. For test networks with an unresolved profile, the checker uses the supplied values and prints a warning about the missing profile check.
+
 ## Preflight
 
 The L1 snapshot must have an unseeded bridge wired to the rollup's SystemConfig and Portal. The checker uses the legacy Portal's actual CELO token balance to estimate the amount that will move. It verifies that the L2 parent and the L1 RPC agree on the origin.

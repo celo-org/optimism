@@ -167,3 +167,91 @@ func TestNextGasLimitUsesL2Base(t *testing.T) {
 	}
 	require.NoError(t, c.checkNextGasLimit(t.Context(), current, 30_000_000))
 }
+
+func TestLoadCheckerValidatesCompiledProfile(t *testing.T) {
+	fixture, err := os.ReadFile("../../../op-node/rollup/derive/testdata/cgtv2/cgtv2-fixture-nut-bundle.json")
+	require.NoError(t, err)
+	var changed struct {
+		Metadata     json.RawMessage
+		Transactions []map[string]json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(fixture, &changed))
+	reformatted, err := json.MarshalIndent(changed, "", "  ")
+	require.NoError(t, err)
+	changed.Transactions[0]["gasLimit"] = json.RawMessage("1234567")
+	differentBundle, err := json.Marshal(changed)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	write := func(name string, contents []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, contents, 0600))
+		return path
+	}
+	rollupConfig := func(chainID int64) []byte {
+		data, err := json.Marshal(rollup.Config{
+			L1ChainID: big.NewInt(900), L2ChainID: big.NewInt(chainID), BlockTime: 1,
+			L1SystemConfigAddress: common.Address{1}, DepositContractAddress: common.Address{2},
+		})
+		require.NoError(t, err)
+		return data
+	}
+	genesis := func(chainID int64) []byte {
+		data, err := json.Marshal(struct{ Config *params.ChainConfig }{
+			Config: &params.ChainConfig{ChainID: big.NewInt(chainID), Optimism: &params.OptimismConfig{}},
+		})
+		require.NoError(t, err)
+		return data
+	}
+	defaults := options{
+		rollup:  write("rollup.json", rollupConfig(1337)),
+		genesis: write("genesis.json", genesis(1337)),
+		bundle:  write("bundle.json", fixture),
+		bridge:  common.HexToAddress("0xcc").Hex(),
+		supply:  "1000",
+	}
+	_, err = loadChecker(defaults)
+	require.NoError(t, err)
+
+	t.Run("equivalent bundle", func(t *testing.T) {
+		opts := defaults
+		opts.bundle = write("reformatted-bundle.json", reformatted)
+		_, err := loadChecker(opts)
+		require.NoError(t, err)
+	})
+	t.Run("bridge", func(t *testing.T) {
+		opts := defaults
+		opts.bridge = common.HexToAddress("0xcd").Hex()
+		_, err := loadChecker(opts)
+		require.ErrorContains(t, err, "L1 bridge")
+	})
+	t.Run("supply", func(t *testing.T) {
+		opts := defaults
+		opts.supply = "1001"
+		_, err := loadChecker(opts)
+		require.ErrorContains(t, err, "total supply")
+	})
+	t.Run("bundle", func(t *testing.T) {
+		opts := defaults
+		opts.bundle = write("other-bundle.json", differentBundle)
+		_, err := loadChecker(opts)
+		require.ErrorContains(t, err, "bundle hash")
+	})
+	for _, tc := range []struct {
+		name string
+		id   int64
+	}{
+		{name: "unconfigured Havoc", id: 33362320},
+		{name: "placeholder Chaos", id: int64(params.CeloChaosChainID)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := defaults
+			opts.rollup = write("another-rollup.json", rollupConfig(tc.id))
+			opts.genesis = write("another-genesis.json", genesis(tc.id))
+			opts.bridge = common.HexToAddress("0xcd").Hex()
+			_, err := loadChecker(opts)
+			require.NoError(t, err)
+		})
+	}
+}
