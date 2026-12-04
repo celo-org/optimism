@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"os"
+	"slices"
 	"testing"
 
 	optypes "github.com/ethereum-optimism/optimism/op-core/types"
@@ -14,6 +15,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -181,6 +183,96 @@ func TestCgtV2RetryArtifactMismatchIsCritical(t *testing.T) {
 	_, err := builder.PreparePayloadAttributes(t.Context(), parent, origin)
 	require.ErrorIs(t, err, ErrCritical)
 	require.ErrorContains(t, err, "local CGTv2 retry artifact does not match protocol hash")
+}
+
+func TestCgtV2ChaosUsesDeployedBridgeAndBundle(t *testing.T) {
+	cfg := cgtTestConfig()
+	cfg.L2ChainID = new(big.Int).SetUint64(params.CeloChaosChainID)
+	cfg.DepositContractAddress = common.HexToAddress("0x101f7d8038beb55d92919e9f944feb0faf211a9b")
+	bridge := common.HexToAddress("0x3331b21980d37e1d83055bdfed9a949d213910ec")
+	network, ok := cgtV2Params(params.CeloChaosChainID)
+	require.True(t, ok)
+	bridgePredeploy := common.HexToAddress("0x42000000000000000000000000000000000007ef")
+	bridgeUpgradeIndex := slices.Index(cgtV2Intents[:], "CeloGasBridgeL2 upgrade and initialize")
+	require.NotEqual(t, -1, bridgeUpgradeIndex)
+
+	addressType, err := abi.NewType("address", "", nil)
+	require.NoError(t, err)
+	bytesType, err := abi.NewType("bytes", "", nil)
+	require.NoError(t, err)
+	upgradeInputs := abi.Arguments{{Type: addressType}, {Type: bytesType}}
+	initInputs := abi.Arguments{{Type: addressType}, {Type: addressType}}
+	supply, ok := new(big.Int).SetString("1000000000000000000000000000", 10)
+	require.True(t, ok)
+
+	foreignLog := cgtEscrowLog(cgtV2TemporaryL1Bridge, cfg.DepositContractAddress, 0)
+	foreignReceipts := optypes.FromGethReceipts(types.Receipts{{Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{foreignLog}}})
+	upgrades, err := cgtV2UpgradeTransactionsFromReceipts(cfg, foreignReceipts)
+	require.NoError(t, err)
+	require.Empty(t, upgrades)
+
+	for _, test := range []struct {
+		name        string
+		reserveCELO int64
+		fundingHash string
+	}{
+		{"zero reserve", 0, "0x28415269291e3ea5651f5c109bc098143a23e376fa8a0d041f8b024a5ef2e64b"},
+		{"positive reserve", 10, "0xe2eaf0fbd829d6addbe91f83543fd9bdedf7a6640e31a3cea02a5d6e8c764adf"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reserve := new(big.Int).Mul(big.NewInt(test.reserveCELO), big.NewInt(params.Ether))
+			migratedAmount := new(big.Int).Sub(supply, reserve)
+			escrow := cgtEscrowLog(bridge, cfg.DepositContractAddress, 0)
+			escrow.Data = common.BigToHash(migratedAmount).Bytes()
+			receipts := optypes.FromGethReceipts(types.Receipts{{Status: types.ReceiptStatusSuccessful, Logs: []*types.Log{escrow}}})
+			upgrades, err := cgtV2UpgradeTransactionsFromReceipts(cfg, receipts)
+			require.NoError(t, err)
+			require.Len(t, upgrades, len(cgtV2Intents)+1)
+
+			// Check the bridge independently of the pinned bundle hash.
+			bridgeUpgrade, err := optypes.UnmarshalDepositTx(upgrades[bridgeUpgradeIndex])
+			require.NoError(t, err)
+			require.Equal(t, &bridgePredeploy, bridgeUpgrade.To)
+			require.GreaterOrEqual(t, len(bridgeUpgrade.Data), 4)
+			require.Equal(t, crypto.Keccak256([]byte("upgradeToAndCall(address,bytes)"))[:4], bridgeUpgrade.Data[:4])
+			upgradeArgs, err := upgradeInputs.Unpack(bridgeUpgrade.Data[4:])
+			require.NoError(t, err)
+			initData := upgradeArgs[1].([]byte)
+			require.GreaterOrEqual(t, len(initData), 4)
+			require.Equal(t, crypto.Keccak256([]byte("initialize(address,address)"))[:4], initData[:4])
+			initArgs, err := initInputs.Unpack(initData[4:])
+			require.NoError(t, err)
+			require.Equal(t, network.bridge, initArgs[0], "CeloGasBridgeL2 initializer must use the Chaos L1 bridge")
+
+			static, err := rlp.EncodeToBytes(upgrades[:len(cgtV2Intents)])
+			require.NoError(t, err)
+			initialHash := crypto.Keccak256Hash(static)
+			require.Equal(t, common.HexToHash("0x355057a8ed6be52ee1f79961732cb29a7a72ba5e01bd32a3962a01c21b4de4b1"), initialHash)
+			rawFunding := upgrades[len(cgtV2Intents)]
+			require.Equal(t, common.HexToHash(test.fundingHash), crypto.Keccak256Hash(rawFunding))
+			funding, err := optypes.UnmarshalDepositTx(rawFunding)
+			require.NoError(t, err)
+			require.Equal(t, reserve, funding.Mint)
+			require.Equal(t, reserve, funding.Value)
+
+			retry := &types.Log{
+				Address: bridge,
+				Topics:  []common.Hash{cgtV2RetryEvent, initialHash},
+				Data:    escrow.Data,
+			}
+			retryReceipts := optypes.FromGethReceipts(types.Receipts{{
+				Status: types.ReceiptStatusSuccessful,
+				Logs:   []*types.Log{retry},
+			}})
+			retryUpgrades, err := cgtV2UpgradeTransactionsFromReceipts(cfg, retryReceipts)
+			require.NoError(t, err)
+			require.Len(t, retryUpgrades, len(upgrades), "Chaos must recognize the initial bundle hash in retry requests")
+			require.Equal(t, upgrades, retryUpgrades)
+		})
+	}
+	gas, err := CgtV2UpgradeGas(cfg.L2ChainID)
+	require.NoError(t, err)
+	require.EqualValues(t, 47_100_000, gas)
 }
 
 func TestCgtV2AttributesBuilderWiring(t *testing.T) {

@@ -69,6 +69,8 @@ func TestCgtV2NetworkSupplyAndBounds(t *testing.T) {
 		require.Zero(t, reserve.Sign())
 		_, ok = network.reserveSeed(new(big.Int).Add(supply, big.NewInt(1)))
 		require.False(t, ok)
+	}
+	for _, id := range []uint64{params.CeloMainnetChainID, params.CeloSepoliaChainID} {
 		_, _, err := CgtV2UpgradeTransactions(new(big.Int).SetUint64(id), big.NewInt(0))
 		require.ErrorContains(t, err, "upgrade bundle is unresolved")
 	}
