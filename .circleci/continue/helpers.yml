@@ -33,6 +33,9 @@ commands:
   # pipeline with parameters, from saving under develop's keys. That needs
   # storage only develop can write, like sccache's GCS bucket (#21227). Go
   # caches inside Docker builds (BuildKit cache mounts) aren't covered.
+  # celo: the fallback is the current celo-rebase-XX branch, the default branch
+  # here; develop is a stale mirror that never saves caches. Bump the name on
+  # every rebase.
   #
   # Shared Go module cache. There is a single Go module in the repo, so the
   # downloaded module set is identical for every job at a given go.mod and
@@ -59,9 +62,9 @@ commands:
           name: Restore Go module cache (go.mod, go.sum)
           keys:
             - go-mod-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:{{ checksum "go.mod" }}-{{ checksum "go.sum" }}
-            - go-mod-<<pipeline.parameters.c-go-cache-version>>-develop:{{ checksum "go.mod" }}-{{ checksum "go.sum" }}
+            - go-mod-<<pipeline.parameters.c-go-cache-version>>-celo-rebase-20:{{ checksum "go.mod" }}-{{ checksum "go.sum" }}
             - "go-mod-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:"
-            - "go-mod-<<pipeline.parameters.c-go-cache-version>>-develop:"
+            - "go-mod-<<pipeline.parameters.c-go-cache-version>>-celo-rebase-20:"
 
   save-go-mod-cache:
     steps:
@@ -88,7 +91,7 @@ commands:
           keys:
             - go-build-<<parameters.namespace>>-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:{{ .Revision }}
             - "go-build-<<parameters.namespace>>-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:"
-            - "go-build-<<parameters.namespace>>-<<pipeline.parameters.c-go-cache-version>>-develop:"
+            - "go-build-<<parameters.namespace>>-<<pipeline.parameters.c-go-cache-version>>-celo-rebase-20:"
 
   # Saves only the per-namespace build cache; the module cache is written once
   # by prep-go-modules. The revision in the key makes it unique per commit so

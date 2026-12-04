@@ -1656,11 +1656,11 @@ jobs:
       - restore_cache:
           keys:
             - golangci-v1-{{ .Branch }}:{{ checksum ".golangci.yaml" }}
-            - golangci-v1-develop:{{ checksum ".golangci.yaml" }}
+            - golangci-v1-celo-rebase-20:{{ checksum ".golangci.yaml" }}
             # Fall back to the latest golangci cache so a config change reuses
             # the prior analysis cache instead of a full cold lint.
             - "golangci-v1-{{ .Branch }}:"
-            - "golangci-v1-develop:"
+            - "golangci-v1-celo-rebase-20:"
       - run:
           name: run Go linter
           command: |
@@ -1738,9 +1738,9 @@ jobs:
           name: Restore upstream go-ethereum modules
           keys:
             - go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:{{ checksum "go.mod" }}
-            - go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-develop:{{ checksum "go.mod" }}
+            - go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-celo-rebase-20:{{ checksum "go.mod" }}
             - "go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:"
-            - "go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-develop:"
+            - "go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-celo-rebase-20:"
       - run:
           name: Check op-geth-only API uses against the allowlist
           command: |
