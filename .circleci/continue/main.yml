@@ -125,7 +125,7 @@ parameters:
     default: false
 
 orbs:
-  utils: ethereum-optimism/circleci-utils@1.0.33
+  utils: celo-org/circleci-utils@1.0.33
   go: circleci/go@1.8.0
   gcp-cli: circleci/gcp-cli@3.0.1
   slack: circleci/slack@6.0.0
@@ -936,7 +936,7 @@ jobs:
   cannon-go-lint-and-test:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: xlarge.gen2
+    resource_class: celo-org/xlarge
     parameters:
       skip_slow_tests:
         type: boolean
@@ -997,7 +997,7 @@ jobs:
   contracts-bedrock-build:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: large.gen2
+    resource_class: celo-org/xlarge
     parameters:
       build_args:
         description: Forge build arguments
@@ -1140,7 +1140,7 @@ jobs:
   contracts-bedrock-tests:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/xlarge
     parameters:
       test_list:
         description: List of test files to run
@@ -1148,7 +1148,8 @@ jobs:
       test_timeout:
         description: Timeout for running tests
         type: string
-        default: 25m
+        # celo: 30m instead of 25m, celo-org/xlarge is smaller than upstream's 2xlarge.gen2
+        default: 30m
       test_profile:
         description: Profile to use for testing
         type: string
@@ -1246,7 +1247,7 @@ jobs:
   contracts-bedrock-heavy-fuzz-nightly:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - checkout-with-mise:
           checkout-method: full
@@ -1320,7 +1321,7 @@ jobs:
         default: ""
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - checkout-with-mise:
           enable-mise-cache: true
@@ -1345,6 +1346,7 @@ jobs:
       - run:
           name: Write pinned block number for cache key
           command: |
+            export ETH_RPC_URL="$MAINNET_RPC_URL"
             just print-pinned-block-number > ./pinnedBlockNumber.txt
             cat pinnedBlockNumber.txt
           environment:
@@ -1569,7 +1571,7 @@ jobs:
   contracts-bedrock-checks-fast:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - checkout-with-mise:
           enable-mise-cache: true
@@ -1654,11 +1656,11 @@ jobs:
       - restore_cache:
           keys:
             - golangci-v1-{{ .Branch }}:{{ checksum ".golangci.yaml" }}
-            - golangci-v1-develop:{{ checksum ".golangci.yaml" }}
+            - golangci-v1-celo-rebase-20:{{ checksum ".golangci.yaml" }}
             # Fall back to the latest golangci cache so a config change reuses
             # the prior analysis cache instead of a full cold lint.
             - "golangci-v1-{{ .Branch }}:"
-            - "golangci-v1-develop:"
+            - "golangci-v1-celo-rebase-20:"
       - run:
           name: run Go linter
           command: |
@@ -1736,9 +1738,9 @@ jobs:
           name: Restore upstream go-ethereum modules
           keys:
             - go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:{{ checksum "go.mod" }}
-            - go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-develop:{{ checksum "go.mod" }}
+            - go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-celo-rebase-20:{{ checksum "go.mod" }}
             - "go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-{{ .Branch }}:"
-            - "go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-develop:"
+            - "go-mod-opgeth-ratchet-<<pipeline.parameters.c-go-cache-version>>-celo-rebase-20:"
       - run:
           name: Check op-geth-only API uses against the allowlist
           command: |
@@ -1934,9 +1936,7 @@ jobs:
         default: 1
     docker:
       - image: <<parameters.image>>
-    # Trial one tier down; nproc-based test parallelism falls from 16 to 8 while -p=4
-    # stays fixed. Monitor the 16 GiB limit after a 24.1 GiB cross-branch peak.
-    resource_class: xlarge.gen2
+    resource_class: celo-org/2xlarge
     parallelism: <<parameters.parallelism>>
     steps:
       - checkout-with-mise:
@@ -1959,6 +1959,11 @@ jobs:
             # needs libclang, absent from this image) or a stray local binary.
             echo "export RUST_BINARY_PATH_OP_RETH_TEST_ENGINE=$ROOT_DIR/rust/target/release/op-reth-test-engine" >> "$BASH_ENV"
             echo "export REQUIRE_RUST_ENGINE=1" >> "$BASH_ENV"
+      # Pin the solc set to match contracts-bedrock-build. op-deployer tests run
+      # `forge script` against the embedded artifact bundle; if forge auto-detects a
+      # newer solc than the bundle was built with (floating ^0.8.0 pragmas), it
+      # recompiles and breaks the "must not recompile" assertions.
+      - install-solc-compilers
       - go-restore-cache:
           namespace: go-tests
       - run:
@@ -2017,7 +2022,7 @@ jobs:
         default: 30m
     docker:
       - image: <<pipeline.parameters.c-rust_base_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - checkout-with-mise:
           checkout-method: blobless
@@ -2025,6 +2030,10 @@ jobs:
       - attach_workspace:
           at: .
       - checkout-contracts-lib
+      # celo: the Espresso contracts and their libraries have floating pragmas. Without the solc
+      # versions the artifacts were built with, forge resolves them to the newest release,
+      # recompiles, and op-deployer refuses the stale compile cache.
+      - install-solc-compilers
       - go-restore-cache:
           namespace: go-actions-tests
       - run:
@@ -2071,7 +2080,7 @@ jobs:
       resource_class:
         description: Machine resource class
         type: string
-        default: 2xlarge.gen2
+        default: celo-org/2xlarge
       no_output_timeout:
         description: Timeout for when CircleCI kills the job if there's no output
         type: string
@@ -2094,6 +2103,8 @@ jobs:
       - attach_workspace:
           at: .
       - checkout-contracts-lib
+      # celo: forge needs the solc versions the artifacts were built with (see go-actions-tests).
+      - install-solc-compilers
       - go-restore-cache:
           namespace: go-tests-with-fault-proof-deps
       # Build the superchain-configs.zip op-e2e/faultproofs //go:embeds (no prep-superchain job here).
@@ -2172,8 +2183,7 @@ jobs:
         default: true
     docker:
       - image: <<parameters.image>>
-    resource_class: <<parameters.resource_class>>
-    parallelism: <<parameters.parallelism>>
+    resource_class: celo-org/2xlarge
     steps:
       # apt-install needs the working tree, so it runs after checkout.
       - checkout-with-mise:
@@ -2195,6 +2205,10 @@ jobs:
       - attach_workspace:
           at: .
       - checkout-contracts-lib
+      # celo: the Espresso contracts and their libraries have floating pragmas. Without the solc
+      # versions the artifacts were built with, forge resolves them to the newest release,
+      # recompiles, and op-deployer refuses the stale compile cache.
+      - install-solc-compilers
       - run:
           name: Configure Rust binary paths (sysgo)
           command: |
@@ -2347,7 +2361,9 @@ jobs:
     parameters:
       diff_branch:
         type: string
-        default: develop
+        # celo: the remote-tracking ref, because a clone only creates a local branch for the
+        # repository's default branch and semgrep fails on a baseline it cannot resolve.
+        default: origin/palango/celo-rebase-20-base
       scan_command:
         type: string
         default: semgrep ci --timeout=100
@@ -2362,13 +2378,17 @@ jobs:
     # use; a new tag needs its new digest too.
     docker:
       - image: returntocorp/semgrep:1.182.1@sha256:451b3d875c00dac7ed5db5293e584a07de11449a409c10b3c2d2652f429630b6
-    resource_class: xlarge.gen2
+    resource_class: celo-org/xlarge
     steps:
       - github-checkout: # no need to use mise here since the docker image contains the only dependency
           method: blobless
       - unless:
           condition:
-            equal: ["develop", << pipeline.git.branch >>]
+            # celo: pushes to a celo-rebase-XX base branch have no diff against their baseline, so
+            # they get the full scan upstream runs on develop.
+            matches:
+              pattern: "^(develop|celo-rebase-[0-9]+)$"
+              value: << pipeline.git.branch >>
           steps:
             - run:
                 # Scan changed files in PRs, block on new issues only (existing issues ignored)
@@ -2490,7 +2510,7 @@ jobs:
   publish-contract-artifacts:
     docker:
       - image: <<pipeline.parameters.c-default_docker_image>>
-    resource_class: 2xlarge.gen2
+    resource_class: celo-org/2xlarge
     steps:
       - gcp-cli/install
       - gcp-oidc-authenticate:
@@ -2591,6 +2611,11 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
             - slack
       - check-kontrol-build:
+          # celo disable unwanted jobs/workflows
+          filters:
+            branches:
+              only:
+                - celo-disabled-circleci-jobs-branch
           requires:
             - contracts-bedrock-build
           context:
@@ -2603,11 +2628,12 @@ workflows:
       - l2-chains-sync-check:
           context:
             - circleci-repo-readonly-authenticated-github-token
-      - contracts-bedrock-upload:
-          requires:
-            - contracts-bedrock-build
-          context:
-            - circleci-repo-readonly-authenticated-github-token
+      # celo: disable contracts-bedrock-upload — publishes contract selectors to the public Openchain signature DB; a publish-only step Celo doesn't need.
+      # - contracts-bedrock-upload:
+      #     requires:
+      #       - contracts-bedrock-build
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
       - op-deployer-forge-version:
           requires:
             - prep-go-modules
@@ -2631,39 +2657,41 @@ workflows:
             - prep-go-modules
           context:
             - circleci-repo-readonly-authenticated-github-token
-      - check-op-geth-version:
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-      - opgeth-ratchet:
-          requires:
-            - prep-superchain
-            - prep-go-modules
-          context:
-            - circleci-repo-readonly-authenticated-github-token
+      # celo: disable check-op-geth-version and opgeth-ratchet — both assert the go-ethereum replace points at ethereum-optimism/op-geth, but celo uses celo-org/op-geth.
+      # - check-op-geth-version:
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      # - opgeth-ratchet:
+      #     requires:
+      #       - prep-superchain
+      #       - prep-go-modules
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
       - prep-superchain:
           context:
             - circleci-repo-readonly-authenticated-github-token
       - prep-go-modules:
           context:
             - circleci-repo-readonly-authenticated-github-token
-      - check-nut-locks:
-          requires:
-            - prep-go-modules
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-      - check-nut-prefork-states:
-          requires:
-            - contracts-bedrock-build
-            - prep-superchain
-            - prep-go-modules
-            - rust-op-reth-binary
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-      - nut-provenance-verify:
-          requires:
-            - prep-go-modules
-          context:
-            - circleci-repo-readonly-authenticated-github-token
+      # celo: disable NUT bundle provenance/lock/prefork checks (verify against upstream NUT locks).
+      # - check-nut-locks:
+      #     requires:
+      #       - prep-go-modules
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      # - check-nut-prefork-states:
+      #     requires:
+      #       - contracts-bedrock-build
+      #       - prep-superchain
+      #       - prep-go-modules
+      #       - rust-op-reth-binary
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      # - nut-provenance-verify:
+      #     requires:
+      #       - prep-go-modules
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
       # One job on every branch: -short gates only a handful of tests, and a
       # single job name lets CircleCI reuse timing data across branches (develop
       # runs keep the store fresh). Slack notify fires on develop only
@@ -2709,14 +2737,15 @@ workflows:
       - check-generated-mocks-op-service:
           context:
             - circleci-repo-readonly-authenticated-github-token
-      - cannon-go-lint-and-test:
-          requires:
-            - contracts-bedrock-build
-          skip_slow_tests: true
-          notify: true
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - slack
+      # celo: disable cannon-go-lint-and-test — cannon (fault-proof); Celo uses no fault proofs.
+      # - cannon-go-lint-and-test:
+      #     requires:
+      #       - contracts-bedrock-build
+      #     skip_slow_tests: true
+      #     notify: true
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - slack
       - todo-issues:
           name: todo-issues-check
           check_closed: false
@@ -2738,71 +2767,100 @@ workflows:
           context:
             - circleci-repo-readonly-authenticated-github-token
             - sccache-gcs-optimism
-      - rust-build-sp1-super-range-executor:
-          name: rust-sp1-super-range-executor
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - sccache-gcs-optimism
+      # celo: disable rust-sp1-super-range-executor — its only consumers are the acceptance-test variants disabled below.
+      # - rust-build-sp1-super-range-executor:
+      #     name: rust-sp1-super-range-executor
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - sccache-gcs-optimism
       # Gates compilation of the SP1 test guest ELFs. The acceptance tests
       # no longer consume this job's workspace (they run with stub prestate
       # artifacts against the mock verifier), so it is required directly by
       # ci-gate rather than through them.
-      - kona-build-sp1-elfs:
-          features: test-config-fallback
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - sccache-gcs-optimism
+      # celo: disable kona-build-sp1-elfs — Celo proves with op-succinct from celo-kona, not upstream's SP1 programs.
+      # - kona-build-sp1-elfs:
+      #     features: test-config-fallback
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - sccache-gcs-optimism
       - go-binaries-for-sysgo:
           requires:
             - prep-go-modules
           context:
             - circleci-repo-readonly-authenticated-github-token
-      # Both run on the job's default 2xlarge.gen2 (16 vCPU / 32 GiB). op-node's peak RAM matches
-      # kona's: under 22 GiB in 99% of runs from September to November. If the Memory summary
-      # step shows OOM kills, give op-node resource_class: 2xlarge+.gen2 (20 vCPU / 40 GiB).
-      # IN-MEMORY - op-node/op-reth
-      - op-acceptance-tests: &memory_all_opn
-          name: memory-all-opn-op-reth-<<matrix.l1_fork>>
+      # celo: run the acceptance tests on op-node + op-geth. celo-org/op-geth is the only
+      # L2 EL this repo builds with Celo's changes, so this variant is the one that
+      # exercises them (e.g. base-fee routing to the FeeHandler). The devstack skips
+      # every chain that schedules Karst when the EL is op-geth, so only tests that pin
+      # a fork up to Jovian run here; the rest report as skipped.
+      # It consumes the binaries of the two Rust build jobs, so its image must be the one
+      # that built them.
+      # IN-MEMORY - op-node/op-geth
+      - op-acceptance-tests:
+          name: memory-all-opn-op-geth
           image: <<pipeline.parameters.c-rust_base_image>>
-          matrix:
-            parameters:
-              l1_fork: &acceptance_l1_forks
-                - fusaka
-          l2_el_kind: op-reth
-          parallelism: 8
+          l2_el_kind: op-geth
           acceptance_test_jobs: "8"
           no_output_timeout: 120m
           context:
             - circleci-repo-readonly-authenticated-github-token
             - slack
-            - discord
-          requires: &memory_all_requires
+          requires:
             - contracts-bedrock-build
             - cannon-prestate
             - rust-kona-binaries
             - rust-op-reth-binary
-            - rust-sp1-super-range-executor
             - go-binaries-for-sysgo
             - prep-go-modules
             # for the gitignored superchain-configs.zip op-acceptance-tests //go:embeds
             - prep-superchain
+      # Both run on the job's default 2xlarge.gen2 (16 vCPU / 32 GiB). op-node's peak RAM matches
+      # kona's: under 22 GiB in 99% of runs from September to November. If the Memory summary
+      # step shows OOM kills, give op-node resource_class: 2xlarge+.gen2 (20 vCPU / 40 GiB).
+      # IN-MEMORY - op-node/op-reth
+      # celo: op-reth and kona-node carry no Celo changes in this repo, so these variants run non-Celo binaries and fail Celo-specific tests (e.g. base-fee routing to the FeeHandler).
+      # - op-acceptance-tests: &memory_all_opn
+      #     name: memory-all-opn-op-reth-<<matrix.l1_fork>>
+      #     image: <<pipeline.parameters.c-rust_base_image>>
+      #     matrix:
+      #       parameters:
+      #         l1_fork: &acceptance_l1_forks
+      #           - fusaka
+      #     l2_el_kind: op-reth
+      #     parallelism: 8
+      #     acceptance_test_jobs: "8"
+      #     no_output_timeout: 120m
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - slack
+      #       - discord
+      #     requires: &memory_all_requires
+      #       - contracts-bedrock-build
+      #       - cannon-prestate
+      #       - rust-kona-binaries
+      #       - rust-op-reth-binary
+      #       - rust-sp1-super-range-executor
+      #       - go-binaries-for-sysgo
+      #       - prep-go-modules
+      #       # for the gitignored superchain-configs.zip op-acceptance-tests //go:embeds
+      #       - prep-superchain
       # IN-MEMORY - kona/op-reth
-      - op-acceptance-tests: &memory_all_kona
-          name: memory-all-kona-op-reth-<<matrix.l1_fork>>
-          image: <<pipeline.parameters.c-rust_base_image>>
-          matrix:
-            parameters:
-              l1_fork: *acceptance_l1_forks
-          l2_cl_kind: kona-node
-          l2_el_kind: op-reth
-          parallelism: 8
-          acceptance_test_jobs: "8"
-          no_output_timeout: 120m
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - slack
-            - discord
-          requires: *memory_all_requires
+      # - op-acceptance-tests: &memory_all_kona
+      #     name: memory-all-kona-op-reth-<<matrix.l1_fork>>
+      #     image: <<pipeline.parameters.c-rust_base_image>>
+      #     matrix:
+      #       parameters:
+      #         l1_fork: *acceptance_l1_forks
+      #     l2_cl_kind: kona-node
+      #     l2_el_kind: op-reth
+      #     parallelism: 8
+      #     acceptance_test_jobs: "8"
+      #     no_output_timeout: 120m
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - slack
+      #       - discord
+      #     requires: *memory_all_requires
       # Gate job - single stable job used as GitHub required status check for develop.
       # Uses terminal requires so it always runs (even when deps fail), giving the
       # merge queue an immediate failure signal instead of a timeout.
@@ -2817,21 +2875,24 @@ workflows:
             - semgrep-test: terminal
             - go-tests: terminal
             - go-actions-tests: terminal
-            - memory-all-opn-op-reth-fusaka: terminal
-            - memory-all-kona-op-reth-fusaka: terminal
-            - kona-build-sp1-elfs: terminal
+            - memory-all-opn-op-geth: terminal
+            # - memory-all-opn-op-reth-fusaka: terminal
+            # - memory-all-kona-op-reth-fusaka: terminal
+            # celo: disable kona-build-sp1-elfs — job removed above.
+            # - kona-build-sp1-elfs: terminal
             # Go test/lint jobs previously fanned in via the bedrock-go-tests helper.
-            - cannon-go-lint-and-test: terminal
+            # celo: disable cannon-go-lint-and-test — job removed above.
+            # - cannon-go-lint-and-test: terminal
             - check-generated-mocks-op-node: terminal
             - check-generated-mocks-op-service: terminal
             # Misc checks that run on the merge queue.
-            - check-nut-locks: terminal
-            - check-nut-prefork-states: terminal
-            - check-op-geth-version: terminal
-            - opgeth-ratchet: terminal
+            # - check-nut-locks: terminal
+            # - check-nut-prefork-states: terminal
+            # - check-op-geth-version: terminal
+            # - opgeth-ratchet: terminal
             - op-deployer-forge-version: terminal
             - l2-chains-sync-check: terminal
-            - nut-provenance-verify: terminal
+            # - nut-provenance-verify: terminal
           context:
             - circleci-api-token
           filters:
@@ -2845,7 +2906,9 @@ workflows:
             - circleci-api-token
 
   release:
-    when: << pipeline.parameters.c-run_release >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_release >>
     jobs:
       - initialize:
           context:
@@ -2857,7 +2920,9 @@ workflows:
               ignore: /.*/
 
   scheduled-todo-issues:
-    when: << pipeline.parameters.c-run_scheduled_todo_issues >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_scheduled_todo_issues >>
     jobs:
       - todo-issues:
           name: todo-issue-checks
@@ -2875,6 +2940,25 @@ workflows:
               ignore: /.*/
           context:
             - circleci-repo-readonly-authenticated-github-token
+  develop-publish-contract-artifacts:
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when:
+    # or:
+    # - and:
+    # - equal: ["develop", <<pipeline.git.branch>>]
+    # - equal: ["webhook", << pipeline.trigger_source >>]
+    # - and:
+    # - equal:
+    # [
+    # true,
+    # <<pipeline.parameters.c-publish_contract_artifacts_dispatch>>,
+    # ]
+    # - equal: ["api", << pipeline.trigger_source >>]
+    jobs:
+      - publish-contract-artifacts:
+          context:
+            - circleci-repo-readonly-authenticated-github-token
 
   publish-contract-artifacts-auto-or-manual:
     when: << pipeline.parameters.c-run_publish_contract_artifacts >>
@@ -2884,7 +2968,9 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
 
   develop-fault-proofs:
-    when: << pipeline.parameters.c-run_develop_fault_proofs >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_develop_fault_proofs >>
     jobs:
       - prep-go-modules:
           context:
@@ -2937,7 +3023,9 @@ workflows:
             - prep-go-modules
 
   develop-kontrol-tests:
-    when: << pipeline.parameters.c-run_develop_kontrol_tests >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_develop_kontrol_tests >>
     jobs:
       - kontrol-tests:
           context:
@@ -2945,7 +3033,9 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
 
   scheduled-cannon-full-tests:
-    when: << pipeline.parameters.c-run_scheduled_cannon_full_tests >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_scheduled_cannon_full_tests >>
     jobs:
       - contracts-bedrock-build:
           build_args: --deny-warnings --skip test
@@ -2962,7 +3052,9 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
 
   scheduled-preimage-reproducibility:
-    when: << pipeline.parameters.c-run_scheduled_preimage_reproducibility >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_scheduled_preimage_reproducibility >>
     jobs:
       - preimage-reproducibility:
           context:
@@ -2970,14 +3062,18 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
 
   scheduled-stale-check:
-    when: << pipeline.parameters.c-run_scheduled_stale_check >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_scheduled_stale_check >>
     jobs:
       - stale-check:
           context:
             - circleci-repo-optimism
 
   scheduled-heavy-fuzz-tests:
-    when: << pipeline.parameters.c-run_scheduled_heavy_fuzz_tests >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_scheduled_heavy_fuzz_tests >>
     jobs:
       - prep-go-modules:
           context:
@@ -2990,7 +3086,9 @@ workflows:
             - circleci-repo-readonly-authenticated-github-token
 
   circleci-schedule-trigger-check-workflow:
-    when: << pipeline.parameters.c-run_circleci_schedule_trigger_check >>
+    # celo disable unwanted jobs/workflows: celo-org/optimism has no scheduled pipelines
+    when: false
+    # when: << pipeline.parameters.c-run_circleci_schedule_trigger_check >>
     jobs:
       - circleci-schedule-trigger-check:
           context:
@@ -3016,7 +3114,9 @@ workflows:
             - slack
 
   scheduled-daily-tests:
-    when: << pipeline.parameters.c-run_scheduled_daily_tests >>
+    # celo disable unwanted jobs/workflows
+    when: false
+    # when: << pipeline.parameters.c-run_scheduled_daily_tests >>
     jobs:
       - prep-go-modules:
           context:
@@ -3044,88 +3144,90 @@ workflows:
 
   # memory-all against the op-reth and kona binaries we ship, from the images
   # build-images.apko.yaml publishes for the scheduled develop commit.
-  scheduled-shipped-binaries:
-    when: << pipeline.parameters.c-run_scheduled_shipped_binaries >>
-    jobs:
-      - prep-go-modules:
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-      - contracts-bedrock-build:
-          build_args: --deny-warnings --skip test
-          requires:
-            - prep-go-modules
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - slack
-      - cannon-prestate:
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-      - prep-superchain:
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-      - go-binaries-for-sysgo:
-          requires:
-            - prep-go-modules
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-      - rust-build-sp1-super-range-executor:
-          name: rust-sp1-super-range-executor
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - sccache-gcs-optimism
-      # If the images never appear, it posts to Slack without a mention and
-      # cancels the workflow, so the gate doesn't page.
-      - shipped-rust-binaries:
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - circleci-api-token
-            - slack
-      - op-acceptance-tests:
-          <<: *memory_all_opn
-          name: shipped-memory-all-opn-op-reth-<<matrix.l1_fork>>
-          matrix:
-            alias: shipped-memory-all-opn
-            parameters:
-              l1_fork: *acceptance_l1_forks
-          notify_on_fail: false
-          requires: &shipped_memory_all_requires
-            - contracts-bedrock-build
-            - cannon-prestate
-            - shipped-rust-binaries
-            - rust-sp1-super-range-executor
-            - go-binaries-for-sysgo
-            - prep-go-modules
-            - prep-superchain
-      - op-acceptance-tests:
-          <<: *memory_all_kona
-          name: shipped-memory-all-kona-op-reth-<<matrix.l1_fork>>
-          matrix:
-            alias: shipped-memory-all-kona
-            parameters:
-              l1_fork: *acceptance_l1_forks
-          notify_on_fail: false
-          requires: *shipped_memory_all_requires
-      # Pages on-call once if any job here fails, including a build job that
-      # stops the memory-all jobs from running at all. The one exception: when
-      # the images never appear, shipped-rust-binaries cancels the workflow first.
-      - ci-gate:
-          name: shipped-memory-all-requires
-          requires:
-            - contracts-bedrock-build: terminal
-            - cannon-prestate: terminal
-            - shipped-rust-binaries: terminal
-            - rust-sp1-super-range-executor: terminal
-            - go-binaries-for-sysgo: terminal
-            - prep-go-modules: terminal
-            - prep-superchain: terminal
-            - shipped-memory-all-opn: terminal
-            - shipped-memory-all-kona: terminal
-          post-steps:
-            - notify-failures-on-develop:
-                mentions: "<!subteam^S09D13R3HJ7>" # @protocol-oncall
-          context:
-            - circleci-api-token
-            - slack
+  # celo: disable scheduled-shipped-binaries — tests the op-reth and kona images upstream ships;
+  # it reuses the anchors of the memory-all jobs disabled above.
+  # scheduled-shipped-binaries:
+  #   when: << pipeline.parameters.c-run_scheduled_shipped_binaries >>
+  #   jobs:
+  #     - prep-go-modules:
+  #         context:
+  #           - circleci-repo-readonly-authenticated-github-token
+  #     - contracts-bedrock-build:
+  #         build_args: --deny-warnings --skip test
+  #         requires:
+  #           - prep-go-modules
+  #         context:
+  #           - circleci-repo-readonly-authenticated-github-token
+  #           - slack
+  #     - cannon-prestate:
+  #         context:
+  #           - circleci-repo-readonly-authenticated-github-token
+  #     - prep-superchain:
+  #         context:
+  #           - circleci-repo-readonly-authenticated-github-token
+  #     - go-binaries-for-sysgo:
+  #         requires:
+  #           - prep-go-modules
+  #         context:
+  #           - circleci-repo-readonly-authenticated-github-token
+  #     - rust-build-sp1-super-range-executor:
+  #         name: rust-sp1-super-range-executor
+  #         context:
+  #           - circleci-repo-readonly-authenticated-github-token
+  #           - sccache-gcs-optimism
+  #     # If the images never appear, it posts to Slack without a mention and
+  #     # cancels the workflow, so the gate doesn't page.
+  #     - shipped-rust-binaries:
+  #         context:
+  #           - circleci-repo-readonly-authenticated-github-token
+  #           - circleci-api-token
+  #           - slack
+  #     - op-acceptance-tests:
+  #         <<: *memory_all_opn
+  #         name: shipped-memory-all-opn-op-reth-<<matrix.l1_fork>>
+  #         matrix:
+  #           alias: shipped-memory-all-opn
+  #           parameters:
+  #             l1_fork: *acceptance_l1_forks
+  #         notify_on_fail: false
+  #         requires: &shipped_memory_all_requires
+  #           - contracts-bedrock-build
+  #           - cannon-prestate
+  #           - shipped-rust-binaries
+  #           - rust-sp1-super-range-executor
+  #           - go-binaries-for-sysgo
+  #           - prep-go-modules
+  #           - prep-superchain
+  #     - op-acceptance-tests:
+  #         <<: *memory_all_kona
+  #         name: shipped-memory-all-kona-op-reth-<<matrix.l1_fork>>
+  #         matrix:
+  #           alias: shipped-memory-all-kona
+  #           parameters:
+  #             l1_fork: *acceptance_l1_forks
+  #         notify_on_fail: false
+  #         requires: *shipped_memory_all_requires
+  #     # Pages on-call once if any job here fails, including a build job that
+  #     # stops the memory-all jobs from running at all. The one exception: when
+  #     # the images never appear, shipped-rust-binaries cancels the workflow first.
+  #     - ci-gate:
+  #         name: shipped-memory-all-requires
+  #         requires:
+  #           - contracts-bedrock-build: terminal
+  #           - cannon-prestate: terminal
+  #           - shipped-rust-binaries: terminal
+  #           - rust-sp1-super-range-executor: terminal
+  #           - go-binaries-for-sysgo: terminal
+  #           - prep-go-modules: terminal
+  #           - prep-superchain: terminal
+  #           - shipped-memory-all-opn: terminal
+  #           - shipped-memory-all-kona: terminal
+  #         post-steps:
+  #           - notify-failures-on-develop:
+  #               mentions: "<!subteam^S09D13R3HJ7>" # @protocol-oncall
+  #         context:
+  #           - circleci-api-token
+  #           - slack
 
   contracts-feature-tests:
     when: << pipeline.parameters.c-run_contracts_feature_tests >>
@@ -3133,28 +3235,29 @@ workflows:
       - prep-go-modules:
           context:
             - circleci-repo-readonly-authenticated-github-token
-      - contracts-bedrock-tests:
-          # Heavily fuzz any fuzz tests within added or modified test files.
-          name: contracts-bedrock-tests-heavy-fuzz-modified <<matrix.features>>
-          requires:
-            - prep-go-modules
-          test_list: git diff origin/develop...HEAD --name-only --diff-filter=AM --
-            './test/**/*.t.sol' | sed 's|packages/contracts-bedrock/||'
-          test_timeout: 1h
-          test_profile: ciheavy
-          features: <<matrix.features>>
-          matrix:
-            parameters:
-              # BRIDGE_HOOK is not supported with INTEROP or CUSTOM_GAS_TOKEN.
-              features: &features_matrix
-                - main
-                - CUSTOM_GAS_TOKEN
-                - INTEROP
-                - BRIDGE_HOOK
-                - OP_PRIVATE
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - slack
+      # celo: disable contracts-bedrock-tests-heavy-fuzz-modified — heavy fuzzing of changed contract test files; not needed for celo's CI. (features anchor relocated to the job below.)
+      # - contracts-bedrock-tests:
+      #     # Heavily fuzz any fuzz tests within added or modified test files.
+      #     name: contracts-bedrock-tests-heavy-fuzz-modified <<matrix.features>>
+      #     requires:
+      #       - prep-go-modules
+      #     test_list: git diff origin/develop...HEAD --name-only --diff-filter=AM --
+      #       './test/**/*.t.sol' | sed 's|packages/contracts-bedrock/||'
+      #     test_timeout: 1h
+      #     test_profile: ciheavy
+      #     features: <<matrix.features>>
+      #     matrix:
+      #       parameters:
+      #         # BRIDGE_HOOK is not supported with INTEROP or CUSTOM_GAS_TOKEN.
+      #         features: &features_matrix
+      #           - main
+      #           - CUSTOM_GAS_TOKEN
+      #           - INTEROP
+      #           - BRIDGE_HOOK
+      #           - OP_PRIVATE
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - slack
       # On PRs, run tests with lite profile for better build times.
       - contracts-bedrock-tests:
           name: contracts-bedrock-tests <<matrix.features>>
@@ -3165,7 +3268,15 @@ workflows:
           features: <<matrix.features>>
           matrix:
             parameters:
-              features: *features_matrix
+              # BRIDGE_HOOK is not supported with INTEROP or CUSTOM_GAS_TOKEN.
+              features: &features_matrix
+                - main
+                - CUSTOM_GAS_TOKEN
+                # celo: disable the variants for features Celo doesn't use: interop,
+                # the bridge hook (unsupported with a custom gas token) and OP Private.
+                # - INTEROP
+                # - BRIDGE_HOOK
+                # - OP_PRIVATE
           context:
             - circleci-repo-readonly-authenticated-github-token
             - slack
@@ -3203,98 +3314,104 @@ workflows:
             branches:
               only: develop
       # On PRs, run upgrade tests with lite profile for better build times.
-      - contracts-bedrock-tests-upgrade:
-          name: contracts-bedrock-tests-upgrade op-mainnet <<matrix.features>>
-          requires:
-            - prep-go-modules
-          fork_op_chain: op
-          fork_base_chain: mainnet
-          test_profile: liteci
-          features: <<matrix.features>>
-          matrix:
-            parameters:
-              features: *features_matrix
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - circleci-repo-rpc-secrets
-            - slack
-          filters:
-            branches:
-              ignore: develop
+      # celo: disable contracts-bedrock-tests-upgrade — fork-based upgrade tests against OP mainnet chains.
+      # - contracts-bedrock-tests-upgrade:
+      #     name: contracts-bedrock-tests-upgrade op-mainnet <<matrix.features>>
+      #     requires:
+      #       - prep-go-modules
+      #     fork_op_chain: op
+      #     fork_base_chain: mainnet
+      #     test_profile: liteci
+      #     features: <<matrix.features>>
+      #     matrix:
+      #       parameters:
+      #         features: *features_matrix
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - circleci-repo-rpc-secrets
+      #       - slack
+      #     filters:
+      #       branches:
+      #         ignore: develop
       # On develop, run upgrade tests with ci profile to mirror production.
-      - contracts-bedrock-tests-upgrade:
-          name: contracts-bedrock-tests-upgrade-develop op-mainnet <<matrix.features>>
-          requires:
-            - prep-go-modules
-          fork_op_chain: op
-          fork_base_chain: mainnet
-          test_profile: ci
-          features: <<matrix.features>>
-          matrix:
-            parameters:
-              features: *features_matrix
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - circleci-repo-rpc-secrets
-            - slack
-          filters:
-            branches:
-              only: develop
+      # celo: disable contracts-bedrock-tests-upgrade — fork-based upgrade tests against OP mainnet chains.
+      # - contracts-bedrock-tests-upgrade:
+      #     name: contracts-bedrock-tests-upgrade-develop op-mainnet <<matrix.features>>
+      #     requires:
+      #       - prep-go-modules
+      #     fork_op_chain: op
+      #     fork_base_chain: mainnet
+      #     test_profile: ci
+      #     features: <<matrix.features>>
+      #     matrix:
+      #       parameters:
+      #         features: *features_matrix
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - circleci-repo-rpc-secrets
+      #       - slack
+      #     filters:
+      #       branches:
+      #         only: develop
       # On PRs, run chain-specific upgrade tests with lite profile for better build times.
-      - contracts-bedrock-tests-upgrade:
-          name: contracts-bedrock-tests-upgrade <<matrix.fork_op_chain>>-mainnet
-          requires:
-            - prep-go-modules
-          fork_op_chain: <<matrix.fork_op_chain>>
-          fork_base_chain: mainnet
-          test_profile: liteci
-          matrix:
-            parameters:
-              fork_op_chain: ["op", "ink", "unichain"]
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - circleci-repo-rpc-secrets
-            - slack
-          filters:
-            branches:
-              ignore: develop
+      # celo: disable contracts-bedrock-tests-upgrade — fork-based upgrade tests against OP mainnet chains.
+      # - contracts-bedrock-tests-upgrade:
+      #     name: contracts-bedrock-tests-upgrade <<matrix.fork_op_chain>>-mainnet
+      #     requires:
+      #       - prep-go-modules
+      #     fork_op_chain: <<matrix.fork_op_chain>>
+      #     fork_base_chain: mainnet
+      #     test_profile: liteci
+      #     matrix:
+      #       parameters:
+      #         fork_op_chain: ["op", "ink", "unichain"]
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - circleci-repo-rpc-secrets
+      #       - slack
+      #     filters:
+      #       branches:
+      #         ignore: develop
       # On develop, run chain-specific upgrade tests with ci profile to mirror production.
-      - contracts-bedrock-tests-upgrade:
-          name: contracts-bedrock-tests-upgrade-develop <<matrix.fork_op_chain>>-mainnet
-          requires:
-            - prep-go-modules
-          fork_op_chain: <<matrix.fork_op_chain>>
-          fork_base_chain: mainnet
-          test_profile: ci
-          matrix:
-            parameters:
-              fork_op_chain: ["op", "ink", "unichain"]
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - circleci-repo-rpc-secrets
-            - slack
-          filters:
-            branches:
-              only: develop
+      # celo: disable contracts-bedrock-tests-upgrade — fork-based upgrade tests against OP mainnet chains.
+      # - contracts-bedrock-tests-upgrade:
+      #     name: contracts-bedrock-tests-upgrade-develop <<matrix.fork_op_chain>>-mainnet
+      #     requires:
+      #       - prep-go-modules
+      #     fork_op_chain: <<matrix.fork_op_chain>>
+      #     fork_base_chain: mainnet
+      #     test_profile: ci
+      #     matrix:
+      #       parameters:
+      #         fork_op_chain: ["op", "ink", "unichain"]
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - circleci-repo-rpc-secrets
+      #       - slack
+      #     filters:
+      #       branches:
+      #         only: develop
       # Always run L2 fork tests with ci profile
-      - contracts-bedrock-tests-l2-fork:
-          name: contracts-bedrock-tests-l2-fork op-mainnet
-          requires:
-            - prep-go-modules
-          fork_op_chain: op-mainnet
-          l2_fork_block_number: latest
-          test_profile: ci
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - circleci-repo-rpc-secrets
-            - slack
-      - contracts-bedrock-checks-fast:
-          name: contracts-bedrock-checks-fast-feature-tests
-          requires:
-            - prep-go-modules
-          context:
-            - circleci-repo-readonly-authenticated-github-token
-            - slack
+      # celo: disable contracts-bedrock-tests-l2-fork op-mainnet — forks OP mainnet L2 state, not relevant to Celo.
+      # - contracts-bedrock-tests-l2-fork:
+      #     name: contracts-bedrock-tests-l2-fork op-mainnet
+      #     requires:
+      #       - prep-go-modules
+      #     fork_op_chain: op-mainnet
+      #     l2_fork_block_number: latest
+      #     test_profile: ci
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - circleci-repo-rpc-secrets
+      #       - slack
+      # celo: disable contracts-bedrock-checks-fast: its fail-closed semver-diff needs a GitHub token from a context celo-org's CircleCI does not define.
+      # - contracts-bedrock-checks-fast:
+      #     name: contracts-bedrock-checks-fast-feature-tests
+      #     requires:
+      #       - prep-go-modules
+      #     context:
+      #       - circleci-repo-readonly-authenticated-github-token
+      #       - slack
       # -----------------------------------------------------------------------
       # required-contracts-ci: GitHub required status for this workflow. Terminal requires
       # keep this job scheduled even when upstream jobs fail; ci-gate then checks they passed.
@@ -3303,25 +3420,26 @@ workflows:
           requires:
             - contracts-bedrock-tests main: terminal
             - contracts-bedrock-tests CUSTOM_GAS_TOKEN: terminal
-            - contracts-bedrock-tests INTEROP: terminal
-            - contracts-bedrock-tests BRIDGE_HOOK: terminal
-            - contracts-bedrock-tests OP_PRIVATE: terminal
-            - contracts-bedrock-tests-heavy-fuzz-modified main: terminal
-            - contracts-bedrock-tests-heavy-fuzz-modified CUSTOM_GAS_TOKEN: terminal
-            - contracts-bedrock-tests-heavy-fuzz-modified INTEROP: terminal
-            - contracts-bedrock-tests-heavy-fuzz-modified BRIDGE_HOOK: terminal
-            - contracts-bedrock-tests-heavy-fuzz-modified OP_PRIVATE: terminal
+            # celo: disable the interop, bridge hook and OP Private variants — removed above.
+            # - contracts-bedrock-tests INTEROP: terminal
+            # - contracts-bedrock-tests BRIDGE_HOOK: terminal
+            # - contracts-bedrock-tests OP_PRIVATE: terminal
+            # - contracts-bedrock-tests-heavy-fuzz-modified main: terminal
+            # - contracts-bedrock-tests-heavy-fuzz-modified CUSTOM_GAS_TOKEN: terminal
+            # - contracts-bedrock-tests-heavy-fuzz-modified INTEROP: terminal
+            # - contracts-bedrock-tests-heavy-fuzz-modified BRIDGE_HOOK: terminal
+            # - contracts-bedrock-tests-heavy-fuzz-modified OP_PRIVATE: terminal
 
-            - contracts-bedrock-tests-upgrade op-mainnet main: terminal
-            - contracts-bedrock-tests-upgrade op-mainnet CUSTOM_GAS_TOKEN: terminal
-            - contracts-bedrock-tests-upgrade op-mainnet INTEROP: terminal
-            - contracts-bedrock-tests-upgrade op-mainnet BRIDGE_HOOK: terminal
-            - contracts-bedrock-tests-upgrade op-mainnet OP_PRIVATE: terminal
-            - contracts-bedrock-tests-upgrade op-mainnet: terminal
-            - contracts-bedrock-tests-upgrade ink-mainnet: terminal
-            - contracts-bedrock-tests-upgrade unichain-mainnet: terminal
-            - contracts-bedrock-tests-l2-fork op-mainnet: terminal
-            - contracts-bedrock-checks-fast-feature-tests: terminal
+            # - contracts-bedrock-tests-upgrade op-mainnet main: terminal
+            # - contracts-bedrock-tests-upgrade op-mainnet CUSTOM_GAS_TOKEN: terminal
+            # - contracts-bedrock-tests-upgrade op-mainnet INTEROP: terminal
+            # - contracts-bedrock-tests-upgrade op-mainnet BRIDGE_HOOK: terminal
+            # - contracts-bedrock-tests-upgrade op-mainnet OP_PRIVATE: terminal
+            # - contracts-bedrock-tests-upgrade op-mainnet: terminal
+            # - contracts-bedrock-tests-upgrade ink-mainnet: terminal
+            # - contracts-bedrock-tests-upgrade unichain-mainnet: terminal
+            # - contracts-bedrock-tests-l2-fork op-mainnet: terminal
+            # - contracts-bedrock-checks-fast-feature-tests: terminal
           context:
             - circleci-api-token
 

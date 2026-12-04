@@ -67,7 +67,7 @@ func TestDAServerReportsMissingS3InputAsNotFound(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, server.Stop()) })
 	client := altda.NewDAClient(server.HttpEndpoint(), true, false)
 
-	_, err := client.GetInput(context.Background(), altda.NewKeccak256Commitment([]byte("unknown input")))
+	_, err := client.GetInput(context.Background(), altda.NewKeccak256Commitment([]byte("unknown input")), 0)
 	require.ErrorIs(t, err, altda.ErrNotFound)
 }
 

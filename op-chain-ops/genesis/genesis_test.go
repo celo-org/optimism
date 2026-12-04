@@ -49,6 +49,10 @@ func TestNewL2GenesisMatchesOpGeth(t *testing.T) {
 			want.Config = opgethtest.ChainConfig(t, config.L2ChainID, func(fork forks.Name) *uint64 {
 				return offsetToUpgradeTime((*hexutil.Uint64)(config.ForkTimeOffset(fork)), g.Timestamp)
 			})
+			// Celo: Cel2 and Gingerbread are always active from genesis.
+			want.Config.Cel2Time = new(uint64)
+			want.Config.GingerbreadBlock = common.Big0
+			want.Config.Celo = &params.CeloConfig{EIP1559BaseFeeFloor: config.EIP1559BaseFeeFloor}
 			want.Config.Optimism = &params.OptimismConfig{
 				EIP1559Denominator:       config.EIP1559Denominator,
 				EIP1559Elasticity:        config.EIP1559Elasticity,
@@ -71,6 +75,15 @@ func TestNewL2GenesisRefusesOPMainnetChainID(t *testing.T) {
 	_, err := NewL2Genesis(config, &eth.BlockRef{Time: 1_700_000_000})
 	require.ErrorIs(t, err, ErrInvalidDeployConfig)
 	require.ErrorContains(t, err, "reserved for OP Mainnet")
+}
+
+// Celo: chain ID 42220 is Celo Mainnet, whose genesis is its Cel2 migration.
+func TestNewL2GenesisRefusesCeloMainnetChainID(t *testing.T) {
+	config := testDeployConfig(t)
+	config.L2ChainID = opparams.CeloMainnetChainID
+	_, err := NewL2Genesis(config, &eth.BlockRef{Time: 1_700_000_000})
+	require.ErrorIs(t, err, ErrInvalidDeployConfig)
+	require.ErrorContains(t, err, "reserved for Celo Mainnet")
 }
 
 func testDeployConfig(t *testing.T) *DeployConfig {

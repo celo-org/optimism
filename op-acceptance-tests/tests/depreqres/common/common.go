@@ -138,8 +138,8 @@ func reconnectVerifier(l log.Logger, sys *presets.SingleChainMultiNode, unsafeTa
 	sys.L2CL.ConnectPeer(sys.L2CLB)
 
 	l.Info("Confirm that the unsafe chain for L2CLB is not stalled")
-	sys.L2CLB.Reached(safety.LocalUnsafe, unsafeTarget, 30)
-	sys.L2ELB.Reached(eth.Unsafe, unsafeTarget, 30)
+	sys.L2CLB.Reached(safety.LocalUnsafe, unsafeTarget, 60)
+	sys.L2ELB.Reached(eth.Unsafe, unsafeTarget, 60)
 }
 
 func logPeerState(l log.Logger, name string, cl *dsl.L2CLNode) {

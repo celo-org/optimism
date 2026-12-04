@@ -146,6 +146,26 @@ func TestGethChainConfig(t *testing.T) {
 		require.Equal(t, int64(3950000), geth.BerlinBlock.Int64())
 		require.Equal(t, int64(opparams.OPMainnetGenesisBlockNum), geth.LondonBlock.Int64())
 	})
+
+	// Celo: Celo Mainnet activates Berlin through the Merge at its migration block, as Celo's
+	// op-geth does, and keeps its Gingerbread block.
+	t.Run("celo-mainnet pre-cel2 overrides", func(t *testing.T) {
+		celoMainnet := &opparams.ChainConfig{
+			ChainID:          big.NewInt(opparams.CeloMainnetChainID),
+			BedrockBlock:     big.NewInt(opparams.CeloMainnetGenesisBlockNum),
+			GingerbreadBlock: big.NewInt(21616000),
+		}
+		geth := celoMainnet.GethChainConfig()
+		migration := big.NewInt(opparams.CeloMainnetGenesisBlockNum)
+		require.Equal(t, migration, geth.BerlinBlock)
+		require.Equal(t, migration, geth.LondonBlock)
+		require.Equal(t, migration, geth.ArrowGlacierBlock)
+		require.Equal(t, migration, geth.GrayGlacierBlock)
+		require.Equal(t, migration, geth.MergeNetsplitBlock)
+		require.Equal(t, migration, geth.BedrockBlock)
+		require.Equal(t, big.NewInt(21616000), geth.GingerbreadBlock)
+		require.Equal(t, big.NewInt(0), geth.IstanbulBlock, "forks before Berlin stay at genesis")
+	})
 }
 
 // TestOptimismConfigJSONWireCompat asserts the OP-core OptimismConfig serialises

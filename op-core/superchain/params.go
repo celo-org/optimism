@@ -25,6 +25,11 @@ func (c *ChainConfig) OpChainConfig() *opparams.ChainConfig {
 		JovianTime:   hardforks.JovianTime,
 		KarstTime:    hardforks.KarstTime,
 		LagoonTime:   hardforks.LagoonTime,
+		// Celo: the Cel2 fork, Celo's transition to an OP Stack L2.
+		Cel2Time: hardforks.Cel2Time,
+		// Celo: Celo's op-geth activates Gingerbread, a Celo L1 fork, at genesis on every
+		// registry chain.
+		GingerbreadBlock: common.Big0,
 	}
 
 	if c.Optimism != nil {
@@ -37,9 +42,21 @@ func (c *ChainConfig) OpChainConfig() *opparams.ChainConfig {
 		}
 	}
 
+	// Celo: the [celo] table carries the fixed floor of the EIP-1559 base fee.
+	if c.Celo != nil {
+		out.Celo = &opparams.CeloConfig{EIP1559BaseFeeFloor: c.Celo.EIP1559BaseFeeFloor}
+	}
+
 	// OP Mainnet treats its Bedrock-migration block as genesis.
 	if c.ChainID == opparams.OPMainnetChainID {
 		out.BedrockBlock = big.NewInt(opparams.OPMainnetGenesisBlockNum)
+	}
+
+	// Celo: Celo Mainnet treats its Cel2-migration block as genesis and keeps the Gingerbread
+	// block of the Celo L1 it migrated from.
+	if c.ChainID == opparams.CeloMainnetChainID {
+		out.BedrockBlock = big.NewInt(opparams.CeloMainnetGenesisBlockNum)
+		out.GingerbreadBlock = big.NewInt(21616000)
 	}
 
 	return out

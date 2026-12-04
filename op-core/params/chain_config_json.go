@@ -33,7 +33,14 @@ type chainConfigJSON struct {
 	KarstTime    *uint64  `json:"karstTime,omitempty"`
 	LagoonTime   *uint64  `json:"lagoonTime,omitempty"`
 
+	// Celo
+	Cel2Time         *uint64  `json:"cel2Time,omitempty"`
+	GingerbreadBlock *big.Int `json:"gingerbreadBlock,omitempty"`
+
 	Optimism *OptimismConfig `json:"optimism,omitempty"`
+
+	// Celo: declared after Optimism because Celo's op-geth encodes "celo" after "optimism".
+	Celo *CeloConfig `json:"celo,omitempty"`
 }
 
 // MarshalJSON encodes c as a go-ethereum chain config: the Ethereum fork schedule that
@@ -55,6 +62,10 @@ func (c ChainConfig) MarshalJSON() ([]byte, error) {
 		KarstTime:    c.KarstTime,
 		LagoonTime:   c.LagoonTime,
 		Optimism:     c.Optimism,
+		// Celo
+		Cel2Time:         c.Cel2Time,
+		GingerbreadBlock: c.GingerbreadBlock,
+		Celo:             c.Celo,
 	})
 }
 
@@ -82,6 +93,10 @@ func (c *ChainConfig) UnmarshalJSON(input []byte) error {
 		JovianTime:   dec.JovianTime,
 		KarstTime:    dec.KarstTime,
 		LagoonTime:   dec.LagoonTime,
+		// Celo
+		Cel2Time:         dec.Cel2Time,
+		GingerbreadBlock: dec.GingerbreadBlock,
+		Celo:             dec.Celo,
 	}
 	if err := checkEthereumSchedule(dec.ChainConfig, out.GethChainConfig()); err != nil {
 		return err

@@ -49,6 +49,34 @@ func TestToBlockMatchesOpGeth(t *testing.T) {
 	}
 }
 
+// Celo: TestToBlockCeloGingerbreadMatchesOpGeth checks a fresh Celo genesis, with Cel2 active
+// from genesis, against Celo's op-geth: activating Gingerbread at genesis keeps the genesis
+// block of the same genesis without it, and ToBlock computes that block. Gingerbread after
+// genesis, as on a migrated Celo L1, gives a pre-Gingerbread header and a different block,
+// so the comparison can fail.
+func TestToBlockCeloGingerbreadMatchesOpGeth(t *testing.T) {
+	for name, s := range map[string]forkstest.Schedule{
+		"staggered":     forkstest.Staggered(),
+		"through Karst": forkstest.AtGenesisThrough(forks.Karst),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, gg := fixture(t, s)
+			g.Config.Cel2Time, gg.Config.Cel2Time = new(uint64), new(uint64)
+			withoutGingerbread := gg.ToBlock().Hash()
+
+			g.Config.GingerbreadBlock, gg.Config.GingerbreadBlock = big.NewInt(0), big.NewInt(0)
+			want := gg.ToBlock()
+			require.Equal(t, withoutGingerbread, want.Hash(), "Gingerbread at genesis must not change the genesis block")
+			got := g.ToBlock()
+			require.Equal(t, want.Header(), got.Header())
+			require.Equal(t, want.Hash(), got.Hash())
+
+			gg.Config.GingerbreadBlock = big.NewInt(1)
+			require.NotEqual(t, want.Hash(), gg.ToBlock().Hash(), "a pre-Gingerbread genesis header must hash differently")
+		})
+	}
+}
+
 // TestToBlockWithdrawalsRoot pins the withdrawals root of the fixture genesis: from
 // Isthmus it is the L2ToL1MessagePasser storage root, before it the empty withdrawals
 // root.

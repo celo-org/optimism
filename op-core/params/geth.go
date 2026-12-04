@@ -49,6 +49,9 @@ func (c *ChainConfig) GethChainConfig() *gethparams.ChainConfig {
 		JovianTime:              c.JovianTime,
 		KarstTime:               c.KarstTime,
 		LagoonTime:              c.LagoonTime,
+		// Celo
+		Cel2Time:         c.Cel2Time,
+		GingerbreadBlock: c.GingerbreadBlock,
 	}
 
 	if c.Optimism != nil {
@@ -61,6 +64,11 @@ func (c *ChainConfig) GethChainConfig() *gethparams.ChainConfig {
 		}
 	}
 
+	// Celo: the fixed floor of the EIP-1559 base fee.
+	if c.Celo != nil {
+		out.Celo = &gethparams.CeloConfig{EIP1559BaseFeeFloor: c.Celo.EIP1559BaseFeeFloor}
+	}
+
 	// special overrides for OP-Stack chains with pre-Regolith upgrade history
 	if c.ChainID != nil && c.ChainID.Cmp(big.NewInt(OPMainnetChainID)) == 0 {
 		out.BerlinBlock = big.NewInt(3950000)
@@ -68,6 +76,16 @@ func (c *ChainConfig) GethChainConfig() *gethparams.ChainConfig {
 		out.ArrowGlacierBlock = big.NewInt(OPMainnetGenesisBlockNum)
 		out.GrayGlacierBlock = big.NewInt(OPMainnetGenesisBlockNum)
 		out.MergeNetsplitBlock = big.NewInt(OPMainnetGenesisBlockNum)
+	}
+
+	// Celo: Celo Mainnet's blocks before its migration block are Celo L1 history. Berlin
+	// through the Merge activate at the migration block, as Celo's op-geth sets them.
+	if c.ChainID != nil && c.ChainID.Cmp(big.NewInt(CeloMainnetChainID)) == 0 {
+		out.BerlinBlock = big.NewInt(CeloMainnetGenesisBlockNum)
+		out.LondonBlock = big.NewInt(CeloMainnetGenesisBlockNum)
+		out.ArrowGlacierBlock = big.NewInt(CeloMainnetGenesisBlockNum)
+		out.GrayGlacierBlock = big.NewInt(CeloMainnetGenesisBlockNum)
+		out.MergeNetsplitBlock = big.NewInt(CeloMainnetGenesisBlockNum)
 	}
 
 	return out

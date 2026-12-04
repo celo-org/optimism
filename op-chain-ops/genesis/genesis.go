@@ -38,6 +38,12 @@ func NewL2Genesis(config *DeployConfig, l1StartHeader *eth.BlockRef) (*opgenesis
 	if config.L2ChainID == opparams.OPMainnetChainID {
 		return nil, fmt.Errorf("%w: L2ChainID %d is reserved for OP Mainnet", ErrInvalidDeployConfig, opparams.OPMainnetChainID)
 	}
+	// Celo: chain ID 42220 is Celo Mainnet, whose genesis is its Cel2 migration and never built
+	// here. opparams.ChainConfig.GethChainConfig gives any chain ID 42220 Celo Mainnet's Berlin
+	// to Merge blocks at its migration block, so a genesis built here would lack London at genesis.
+	if config.L2ChainID == opparams.CeloMainnetChainID {
+		return nil, fmt.Errorf("%w: L2ChainID %d is reserved for Celo Mainnet", ErrInvalidDeployConfig, opparams.CeloMainnetChainID)
+	}
 
 	eip1559Denom := config.EIP1559Denominator
 	if eip1559Denom == 0 {
@@ -70,10 +76,18 @@ func NewL2Genesis(config *DeployConfig, l1StartHeader *eth.BlockRef) (*opgenesis
 		JovianTime:   config.JovianTime(l2GenesisTime),
 		KarstTime:    config.KarstTime(l2GenesisTime),
 		LagoonTime:   config.LagoonTime(l2GenesisTime),
+		Cel2Time:     u64ptr(0),
+		// Celo: Gingerbread, a Celo L1 fork, is active from genesis, as on Celo Sepolia. Celo's
+		// op-geth RPC treats blocks before Gingerbread as Celo L1 blocks: it reports no gasPrice
+		// for their mined EIP-1559 transactions.
+		GingerbreadBlock: big.NewInt(0),
 		Optimism: &opparams.OptimismConfig{
 			EIP1559Denominator:       eip1559Denom,
 			EIP1559Elasticity:        eip1559Elasticity,
 			EIP1559DenominatorCanyon: &eip1559DenomCanyon,
+		},
+		Celo: &opparams.CeloConfig{
+			EIP1559BaseFeeFloor: config.EIP1559BaseFeeFloor,
 		},
 	}
 

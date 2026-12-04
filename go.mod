@@ -1,8 +1,8 @@
 module github.com/ethereum-optimism/optimism
 
-go 1.26.0
+go 1.26.5
 
-toolchain go1.26.10
+toolchain go1.26.11
 
 require (
 	github.com/BurntSushi/toml v1.5.0
@@ -246,7 +246,8 @@ require (
 	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
-replace github.com/ethereum/go-ethereum => github.com/ethereum-optimism/op-geth v1.101702.4-rc.2
+// Use this command to find the pseudoversion for an op-geth commit `go list -m github.com/celo-org/op-geth@<commit-hash>`
+replace github.com/ethereum/go-ethereum => github.com/celo-org/op-geth v1.101411.1-0.20261126133514-d64f7cfe8dbf
 
 // replace github.com/ethereum/go-ethereum => ../op-geth
 

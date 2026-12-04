@@ -12,18 +12,21 @@ import (
 )
 
 func TestInteropFaultProofs(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.ParallelT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunSuperFaultProofTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_PreForkActivation(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t, presets.WithSuggestedLagoonActivationOffset(365*24*60*60))
 	sfp.RunPreForkActivationTest(t, sys)
 }
 
 func TestInteropFaultProofs_ActivationBoundary(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	// Set interop activation ~6s (3 blocks) after genesis. A small offset keeps
 	// the fork reachable within CI timeouts while still having pre-interop blocks.
@@ -34,24 +37,28 @@ func TestInteropFaultProofs_ActivationBoundary(gt *testing.T) {
 }
 
 func TestInteropFaultProofs_ConsolidateValidCrossChainMessage(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.ParallelT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunConsolidateValidCrossChainMessageTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_ConsolidateBelowHeadMessage(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.ParallelT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunConsolidateBelowHeadMessageTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_DepositMessage(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunDepositMessageTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_VariedBlockTimes(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(
 		t,
@@ -64,6 +71,7 @@ func TestInteropFaultProofs_VariedBlockTimes(gt *testing.T) {
 }
 
 func TestInteropFaultProofs_VariedBlockTimes_FasterChainB(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(
 		t,
@@ -76,24 +84,28 @@ func TestInteropFaultProofs_VariedBlockTimes_FasterChainB(gt *testing.T) {
 }
 
 func TestInteropFaultProofs_InvalidBlock(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunInvalidBlockTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_ReplacedBlockStorageDeletion(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunReplacedBlockStorageDeletionTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_ReplacedBlockSameChainMessage(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunReplacedBlockSameChainMessageTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_ReplacedBlockCrossChainMessage(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunReplacedBlockCrossChainMessageTest(t, sys, proofRunners()...)
@@ -102,30 +114,37 @@ func TestInteropFaultProofs_ReplacedBlockCrossChainMessage(gt *testing.T) {
 // Each intra-block case is a top-level test, so CI can shard the cases across
 // nodes. Each one builds its own devstack (~70s).
 func TestInteropFaultProofs_IntraBlock_CascadeInvalid(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	runIntraBlockCase(gt, sfp.IntraBlockCascadeInvalid())
 }
 
 func TestInteropFaultProofs_IntraBlock_SwapCascadeInvalid(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	runIntraBlockCase(gt, sfp.IntraBlockSwapCascadeInvalid())
 }
 
 func TestInteropFaultProofs_IntraBlock_CyclicDependencyValid(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	runIntraBlockCase(gt, sfp.IntraBlockCyclicDependencyValid())
 }
 
 func TestInteropFaultProofs_IntraBlock_CyclicDependencyInvalid(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	runIntraBlockCase(gt, sfp.IntraBlockCyclicDependencyInvalid())
 }
 
 func TestInteropFaultProofs_IntraBlock_LongDependencyChainValid(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	runIntraBlockCase(gt, sfp.IntraBlockLongDependencyChainValid())
 }
 
 func TestInteropFaultProofs_IntraBlock_SameChainValid(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	runIntraBlockCase(gt, sfp.IntraBlockSameChainValid())
 }
 
 func TestInteropFaultProofs_IntraBlock_SameChainInvalid(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	runIntraBlockCase(gt, sfp.IntraBlockSameChainInvalid())
 }
 
@@ -136,30 +155,35 @@ func runIntraBlockCase(gt *testing.T, tc *sfp.IntraBlockTestCase) {
 }
 
 func TestInteropFaultProofs_CycleReplacementPreservesAcyclicPrerequisite(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewThreeChainInterop(t, presets.WithoutHonestProposer())
 	sfp.RunCycleReplacementPreservesAcyclicPrerequisiteTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_DepositMessage_InvalidExecution(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunDepositMessageInvalidExecutionTest(t, sys, proofRunners()...)
 }
 
 func TestInteropFaultProofs_SuperrootOptimisticPairing(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunOptimisticPairingTest(t, sys, true)
 }
 
 func TestInteropFaultProofs_SuperrootOptimisticPairing_NoReplacement(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	sys := presets.NewSimpleInterop(t)
 	sfp.RunOptimisticPairingTest(t, sys, false)
 }
 
 func TestInteropFaultProofs_MessageExpiry(gt *testing.T) {
+	gt.Skip("Skipped: fault proof program has no Celo support (cannot parse cel2_time in RollupConfig)")
 	t := devtest.SerialT(gt)
 	const messageExpiryWindow = uint64(12) // 12 seconds for fast test
 	sys := presets.NewSimpleInterop(t,

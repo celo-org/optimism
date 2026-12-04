@@ -23,6 +23,16 @@ const (
 	OPMainnetGenesisBlockNum = 105235063
 )
 
+// Celo: Celo Mainnet migrated to an OP Stack L2 from a Celo L1 whose fork history needs
+// special handling when building its config.
+const (
+	// CeloMainnetChainID is the chain ID of Celo Mainnet.
+	CeloMainnetChainID = 42220
+	// CeloMainnetGenesisBlockNum is the Cel2-migration block of Celo Mainnet, which it
+	// treats as its genesis block.
+	CeloMainnetGenesisBlockNum = 31056500
+)
+
 // OptimismConfig holds the OP-Stack-specific EIP-1559 parameters of a chain.
 //
 // The JSON field names mirror op-geth's params.OptimismConfig verbatim: the value
@@ -40,6 +50,13 @@ type OptimismConfig struct {
 // String implements fmt.Stringer.
 func (o *OptimismConfig) String() string {
 	return "optimism"
+}
+
+// CeloConfig holds the Celo-specific parameters of a chain. The JSON field names mirror
+// op-geth's params.CeloConfig.
+type CeloConfig struct {
+	// EIP1559BaseFeeFloor is the fixed floor of the EIP-1559 base fee.
+	EIP1559BaseFeeFloor uint64 `json:"eip1559BaseFeeFloor"`
 }
 
 // ChainConfig is the OP-Stack hardfork schedule and configuration of a chain. It is
@@ -62,6 +79,11 @@ type ChainConfig struct {
 	JovianTime   *uint64  `json:"jovianTime,omitempty"`   // Jovian switch time (nil = no fork, 0 = already on optimism jovian)
 	KarstTime    *uint64  `json:"karstTime,omitempty"`    // Karst switch time (nil = no fork, 0 = already on optimism karst)
 	LagoonTime   *uint64  `json:"lagoonTime,omitempty"`   // Lagoon switch time (nil = no fork, 0 = already on optimism lagoon)
+
+	// Celo
+	Cel2Time         *uint64     `json:"cel2Time,omitempty"`         // Cel2 switch time (nil = no fork, 0 = already on cel2)
+	GingerbreadBlock *big.Int    `json:"gingerbreadBlock,omitempty"` // Gingerbread switch block, a Celo L1 fork (nil = no fork, 0 = already activated)
+	Celo             *CeloConfig `json:"celo,omitempty"`
 }
 
 // ActivationTime returns the activation timestamp of the given timestamp-based
@@ -135,6 +157,12 @@ func (c *ChainConfig) SetActivationTime(fork forks.Name, timestamp *uint64) {
 func (c *ChainConfig) IsForkActive(fork forks.Name, timestamp uint64) bool {
 	activationTime := c.ActivationTime(fork)
 	return activationTime != nil && timestamp >= *activationTime
+}
+
+// IsCel2 returns whether the Cel2 fork, Celo's transition to an OP Stack L2, is active
+// at the given timestamp. Cel2 is not an OP Stack fork, so it has no forks.Name.
+func (c *ChainConfig) IsCel2(time uint64) bool {
+	return c.Cel2Time != nil && time >= *c.Cel2Time
 }
 
 // IsRegolith returns whether the Regolith fork is active at the given timestamp.
