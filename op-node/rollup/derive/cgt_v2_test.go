@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"os"
+	"slices"
 	"testing"
 
 	optypes "github.com/ethereum-optimism/optimism/op-core/types"
@@ -14,6 +15,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -188,6 +190,18 @@ func TestCgtV2ChaosUsesDeployedBridgeAndBundle(t *testing.T) {
 	cfg.L2ChainID = new(big.Int).SetUint64(params.CeloChaosChainID)
 	cfg.DepositContractAddress = common.HexToAddress("0x101f7d8038beb55d92919e9f944feb0faf211a9b")
 	bridge := common.HexToAddress("0x3331b21980d37e1d83055bdfed9a949d213910ec")
+	network, ok := cgtV2Params(params.CeloChaosChainID)
+	require.True(t, ok)
+	bridgePredeploy := common.HexToAddress("0x42000000000000000000000000000000000007ef")
+	bridgeUpgradeIndex := slices.Index(cgtV2Intents[:], "CeloGasBridgeL2 upgrade and initialize")
+	require.NotEqual(t, -1, bridgeUpgradeIndex)
+
+	addressType, err := abi.NewType("address", "", nil)
+	require.NoError(t, err)
+	bytesType, err := abi.NewType("bytes", "", nil)
+	require.NoError(t, err)
+	upgradeInputs := abi.Arguments{{Type: addressType}, {Type: bytesType}}
+	initInputs := abi.Arguments{{Type: addressType}, {Type: addressType}}
 	supply, ok := new(big.Int).SetString("1000000000000000000000000000", 10)
 	require.True(t, ok)
 
@@ -214,6 +228,22 @@ func TestCgtV2ChaosUsesDeployedBridgeAndBundle(t *testing.T) {
 			upgrades, err := cgtV2UpgradeTransactionsFromReceipts(cfg, receipts)
 			require.NoError(t, err)
 			require.Len(t, upgrades, len(cgtV2Intents)+1)
+
+			// Check the bridge independently of the pinned bundle hash.
+			bridgeUpgrade, err := optypes.UnmarshalDepositTx(upgrades[bridgeUpgradeIndex])
+			require.NoError(t, err)
+			require.Equal(t, &bridgePredeploy, bridgeUpgrade.To)
+			require.GreaterOrEqual(t, len(bridgeUpgrade.Data), 4)
+			require.Equal(t, crypto.Keccak256([]byte("upgradeToAndCall(address,bytes)"))[:4], bridgeUpgrade.Data[:4])
+			upgradeArgs, err := upgradeInputs.Unpack(bridgeUpgrade.Data[4:])
+			require.NoError(t, err)
+			initData := upgradeArgs[1].([]byte)
+			require.GreaterOrEqual(t, len(initData), 4)
+			require.Equal(t, crypto.Keccak256([]byte("initialize(address,address)"))[:4], initData[:4])
+			initArgs, err := initInputs.Unpack(initData[4:])
+			require.NoError(t, err)
+			require.Equal(t, network.bridge, initArgs[0], "CeloGasBridgeL2 initializer must use the Chaos L1 bridge")
+
 			static, err := rlp.EncodeToBytes(upgrades[:len(cgtV2Intents)])
 			require.NoError(t, err)
 			initialHash := crypto.Keccak256Hash(static)
