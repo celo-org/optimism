@@ -1075,3 +1075,57 @@ func mustPayloadFromGeth(block *types.Block) *eth.ExecutionPayload {
 	payload.BlockHash = block.Hash()
 	return payload
 }
+
+func TestChannelBuilder_CheckTimeoutAtBaseFee(t *testing.T) {
+	const start = 100
+	gwei := func(n int64) *big.Int { return new(big.Int).Mul(big.NewInt(n), big.NewInt(1e9)) }
+	cfg := defaultTestChannelConfig()
+	cfg.SeqWindowSize = 1000
+	cfg.MaxChannelDuration = 10
+	cfg.HighFeeMaxChannelDuration = 30
+	cfg.HighFeeThreshold = gwei(2)
+
+	tests := []struct {
+		name     string
+		cfg      func(c *ChannelConfig)
+		l1Block  uint64
+		baseFee  *big.Int
+		wantFull bool
+	}{
+		{"before max duration", nil, start + 9, gwei(1), false},
+		{"low fee closes at max duration", nil, start + 10, gwei(1), true},
+		{"unknown fee closes at max duration", nil, start + 10, nil, true},
+		{"high fee keeps channel open", nil, start + 29, gwei(2), false},
+		{"high fee closes at high-fee duration", nil, start + 30, gwei(50), true},
+		{"disabled extension", func(c *ChannelConfig) { c.HighFeeMaxChannelDuration = 0 }, start + 10, gwei(50), true},
+		{"sequencing window still applies", func(c *ChannelConfig) { c.SeqWindowSize = 4 + 15 }, start + 15, gwei(50), true},
+	}
+	// A frame published at start+2 times out at start+2+40-4 = start+38, after the
+	// duration timeout, so the high-fee hold must stop there.
+	t.Run("channel timeout still applies", func(t *testing.T) {
+		c := cfg
+		c.HighFeeMaxChannelDuration = 60
+		cb, err := newChannelBuilder(testlog.Logger(t, log.LevelInfo), c, defaultTestRollupConfig, start)
+		require.NoError(t, err)
+		cb.updateSwTimeout(start)
+		cb.FramePublished(start + 2)
+		cb.CheckTimeoutAtBaseFee(start+37, gwei(50))
+		require.False(t, cb.IsFull())
+		cb.CheckTimeoutAtBaseFee(start+38, gwei(50))
+		require.True(t, cb.IsFull())
+	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := cfg
+			if tt.cfg != nil {
+				tt.cfg(&c)
+			}
+			cb, err := newChannelBuilder(testlog.Logger(t, log.LevelInfo), c, defaultTestRollupConfig, start)
+			require.NoError(t, err)
+			// One block with L1 origin `start` sets the sequencing window timeout.
+			cb.updateSwTimeout(start)
+			cb.CheckTimeoutAtBaseFee(tt.l1Block, tt.baseFee)
+			require.Equal(t, tt.wantFull, cb.IsFull())
+		})
+	}
+}

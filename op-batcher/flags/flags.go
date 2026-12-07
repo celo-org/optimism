@@ -72,6 +72,19 @@ var (
 		Value:   0,
 		EnvVars: prefixEnvVars("MAX_CHANNEL_DURATION"),
 	}
+	HighFeeMaxChannelDurationFlag = &cli.Uint64Flag{
+		Name: "high-fee-max-channel-duration",
+		Usage: "The maximum duration of L1-blocks to keep a channel open while the L1 base fee is at or above " +
+			"--high-fee-threshold-gwei. Must be greater than --max-channel-duration. 0 to disable.",
+		Value:   0,
+		EnvVars: prefixEnvVars("HIGH_FEE_MAX_CHANNEL_DURATION"),
+	}
+	HighFeeThresholdGweiFlag = &cli.Float64Flag{
+		Name:    "high-fee-threshold-gwei",
+		Usage:   "L1 base fee (in GWei) from which --high-fee-max-channel-duration replaces --max-channel-duration.",
+		Value:   0,
+		EnvVars: prefixEnvVars("HIGH_FEE_THRESHOLD_GWEI"),
+	}
 	MaxL1TxSizeBytesFlag = &cli.Uint64Flag{
 		Name:    "max-l1-tx-size-bytes",
 		Usage:   "The maximum size of a batch tx submitted to L1. Ignored for blobs, where max blob size will be used.",
@@ -176,6 +189,8 @@ var optionalFlags = []cli.Flag{
 	PollIntervalFlag,
 	MaxPendingTransactionsFlag,
 	MaxChannelDurationFlag,
+	HighFeeMaxChannelDurationFlag,
+	HighFeeThresholdGweiFlag,
 	MaxL1TxSizeBytesFlag,
 	MaxBlocksPerSpanBatch,
 	TargetNumFramesFlag,

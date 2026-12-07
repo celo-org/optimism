@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 
 	"github.com/ethereum-optimism/optimism/op-batcher/metrics"
 	"github.com/ethereum-optimism/optimism/op-node/rollup"
@@ -55,6 +56,8 @@ type channelManager struct {
 	channelQueue []*channel
 	// used to lookup channels by tx ID upon tx success / failure
 	txChannels map[string]*channel
+	// base fee of the L1 head last passed to TxData, nil if unknown
+	l1BaseFee *big.Int
 }
 
 func NewChannelManager(log log.Logger, metr metrics.Metricer, cfgProvider ChannelConfigProvider, rollupCfg *rollup.Config) *channelManager {
@@ -228,6 +231,7 @@ func (s *channelManager) nextTxData(channel *channel) (txData, error) {
 // ChannelConfig.
 func (s *channelManager) TxData(l1Head *types.Header, isThrottling bool, pi pubInfo) (txData, error) {
 	l1HeadID := eth.HeaderBlockID(l1Head)
+	s.l1BaseFee = l1Head.BaseFee
 	channel, err := s.getReadyChannel(l1HeadID, pi)
 	if err != nil {
 		return emptyTxData, err
@@ -399,7 +403,7 @@ func (s *channelManager) ensureChannelWithSpace(l1Head eth.BlockID) error {
 
 // registerL1Block registers the given block at the current channel.
 func (s *channelManager) registerL1Block(l1Head eth.BlockID) {
-	s.currentChannel.CheckTimeout(l1Head.Number)
+	s.currentChannel.CheckTimeoutAtBaseFee(l1Head.Number, s.l1BaseFee)
 	s.log.Debug("new L1-block registered at channel builder",
 		"l1Head", l1Head,
 		"channel_full", s.currentChannel.IsFull(),

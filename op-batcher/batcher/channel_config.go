@@ -2,6 +2,7 @@ package batcher
 
 import (
 	"fmt"
+	"math/big"
 
 	"github.com/ethereum-optimism/optimism/op-batcher/compressor"
 	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
@@ -23,6 +24,13 @@ type ChannelConfig struct {
 	//
 	// If 0, duration checks are disabled.
 	MaxChannelDuration uint64
+	// HighFeeMaxChannelDuration replaces MaxChannelDuration while the L1 base
+	// fee is at or above HighFeeThreshold, so fewer, larger channels are sent
+	// when L1 is expensive. 0 disables it.
+	HighFeeMaxChannelDuration uint64
+	// HighFeeThreshold is the L1 base fee, in wei, from which
+	// HighFeeMaxChannelDuration applies.
+	HighFeeThreshold *big.Int
 	// The batcher tx submission safety margin (in #L1-blocks) to subtract from
 	// a channel's timeout and sequencing window, to guarantee safe inclusion of
 	// a channel on L1.

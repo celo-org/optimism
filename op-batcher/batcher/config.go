@@ -89,6 +89,13 @@ type CLIConfig struct {
 	// If 0, duration checks are disabled.
 	MaxChannelDuration uint64
 
+	// HighFeeMaxChannelDuration replaces MaxChannelDuration while the L1 base
+	// fee is at or above HighFeeThresholdGwei. 0 disables it.
+	HighFeeMaxChannelDuration uint64
+	// HighFeeThresholdGwei is the L1 base fee (in GWei) from which
+	// HighFeeMaxChannelDuration applies.
+	HighFeeThresholdGwei float64
+
 	// The batcher tx submission safety margin (in #L1-blocks) to subtract from
 	// a channel's timeout and sequencing window, to guarantee safe inclusion of
 	// a channel on L1.
@@ -185,6 +192,12 @@ func (c *CLIConfig) Check() error {
 	if c.TargetNumFrames < 1 {
 		return errors.New("TargetNumFrames must be at least 1")
 	}
+	if (c.HighFeeMaxChannelDuration != 0) != (c.HighFeeThresholdGwei > 0) {
+		return errors.New("HighFeeMaxChannelDuration and HighFeeThresholdGwei must be set together")
+	}
+	if c.HighFeeMaxChannelDuration != 0 && (c.MaxChannelDuration == 0 || c.HighFeeMaxChannelDuration <= c.MaxChannelDuration) {
+		return errors.New("HighFeeMaxChannelDuration must be greater than a non-zero MaxChannelDuration")
+	}
 	if c.Compressor == compressor.RatioKind && (c.ApproxComprRatio <= 0 || c.ApproxComprRatio > 1) {
 		return fmt.Errorf("invalid ApproxComprRatio %v for ratio compressor", c.ApproxComprRatio)
 	}
@@ -239,6 +252,8 @@ func NewConfig(ctx *cli.Context) *CLIConfig {
 		/* Optional Flags */
 		MaxPendingTransactions:       ctx.Uint64(flags.MaxPendingTransactionsFlag.Name),
 		MaxChannelDuration:           ctx.Uint64(flags.MaxChannelDurationFlag.Name),
+		HighFeeMaxChannelDuration:    ctx.Uint64(flags.HighFeeMaxChannelDurationFlag.Name),
+		HighFeeThresholdGwei:         ctx.Float64(flags.HighFeeThresholdGweiFlag.Name),
 		MaxL1TxSize:                  ctx.Uint64(flags.MaxL1TxSizeBytesFlag.Name),
 		MaxBlocksPerSpanBatch:        ctx.Int(flags.MaxBlocksPerSpanBatch.Name),
 		TargetNumFrames:              ctx.Int(flags.TargetNumFramesFlag.Name),
