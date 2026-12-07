@@ -243,7 +243,7 @@ func TestLoadCheckerValidatesCompiledProfile(t *testing.T) {
 		id   int64
 	}{
 		{name: "unconfigured Havoc", id: 33362320},
-		{name: "placeholder Chaos", id: int64(params.CeloChaosChainID)},
+		{name: "placeholder Celo Sepolia", id: int64(params.CeloSepoliaChainID)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := defaults
