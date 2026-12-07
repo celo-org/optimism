@@ -16,9 +16,9 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 )
 
-// CeloTokenL1.TOTAL_MARKET_CAP: 1 billion CELO, with 18 decimals.
+// CgtV2TotalSupply is CeloTokenL1.TOTAL_MARKET_CAP in wei.
 // Source: celo-contracts/v6.0.0 at 0296412d673a666af6236efa1f615032b1f1c424.
-const cgtV2TotalSupply = "1000000000000000000000000000"
+const CgtV2TotalSupply = "1000000000000000000000000000"
 
 // TODO(celo-org/celo-blockchain-planning#1466): replace for each network after its L1 bridge deployment.
 // This temporary address is not a deployed production bridge.
@@ -34,11 +34,11 @@ type cgtV2NetworkParams struct {
 
 // Production profiles never select the synthetic NUT bundle.
 var cgtV2Networks = map[uint64]cgtV2NetworkParams{
-	params.CeloMainnetChainID: {bridge: cgtV2TemporaryL1Bridge, totalSupply: cgtV2TotalSupply, bundle: cgtV2MainnetBundle},
-	params.CeloSepoliaChainID: {bridge: cgtV2TemporaryL1Bridge, totalSupply: cgtV2TotalSupply, bundle: cgtV2SepoliaBundle},
+	params.CeloMainnetChainID: {bridge: cgtV2TemporaryL1Bridge, totalSupply: CgtV2TotalSupply, bundle: cgtV2MainnetBundle},
+	params.CeloSepoliaChainID: {bridge: cgtV2TemporaryL1Bridge, totalSupply: CgtV2TotalSupply, bundle: cgtV2SepoliaBundle},
 	params.CeloChaosChainID: {
 		bridge:          common.HexToAddress("0x3331b21980d37e1d83055bdfed9a949d213910ec"),
-		totalSupply:     cgtV2TotalSupply,
+		totalSupply:     CgtV2TotalSupply,
 		bundle:          cgtV2ChaosBundle,
 		retryBundleHash: common.HexToHash("0x355057a8ed6be52ee1f79961732cb29a7a72ba5e01bd32a3962a01c21b4de4b1"),
 	},
@@ -65,10 +65,17 @@ func cgtV2Params(chainID uint64) (cgtV2NetworkParams, bool) {
 
 func (p cgtV2NetworkParams) reserveSeed(migratedAmount *big.Int) (*big.Int, bool) {
 	supply, ok := new(big.Int).SetString(p.totalSupply, 10)
-	if !ok || migratedAmount == nil || migratedAmount.Sign() < 0 || migratedAmount.Cmp(supply) > 0 {
+	if !ok {
 		return nil, false
 	}
-	return supply.Sub(supply, migratedAmount), true
+	return cgtV2ReserveSeed(supply, migratedAmount)
+}
+
+func cgtV2ReserveSeed(supply, migratedAmount *big.Int) (*big.Int, bool) {
+	if supply == nil || supply.Sign() < 0 || supply.BitLen() > 256 || migratedAmount == nil || migratedAmount.Sign() < 0 || migratedAmount.Cmp(supply) > 0 {
+		return nil, false
+	}
+	return new(big.Int).Sub(supply, migratedAmount), true
 }
 
 // Synthetic chain 1337 only.
@@ -108,8 +115,6 @@ var cgtV2Intents = [...]string{
 
 // Fixture gas limits: seven 6M deployments, ten 500k direct calls,
 // and 100k reserve funding. The v6 ProxyAdmin remains unchanged.
-// TODO(celo-org/celo-blockchain-planning#1466): calibrate limits against final contracts and production state,
-// then update the bundle and matching Go/Rust group allowances.
 const cgtV2FundingGas uint64 = 100_000
 const cgtV2UpgradeGas uint64 = 47_100_000
 
@@ -120,12 +125,20 @@ func cgtV2NUTBundle(chainID uint64) (*nutBundle, error) {
 	if !ok {
 		return nil, fmt.Errorf("CGTv2 unsupported chain %d", chainID)
 	}
-	bundle, err := readNUTBundle(forks.Name("cgtv2"), bytes.NewReader(network.bundle))
+	bundle, err := readCgtV2NUTBundle(network.bundle)
+	if err == nil && len(bundle.Transactions) == 0 {
+		return nil, fmt.Errorf("CGTv2 upgrade bundle is unresolved for chain %d", chainID)
+	}
+	return bundle, err
+}
+
+func readCgtV2NUTBundle(data []byte) (*nutBundle, error) {
+	bundle, err := readNUTBundle(forks.Name("cgtv2"), bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	if len(bundle.Transactions) == 0 {
-		return nil, fmt.Errorf("CGTv2 upgrade bundle is unresolved for chain %d", chainID)
+		return bundle, nil
 	}
 	if len(bundle.Transactions) != len(cgtV2Intents) {
 		return nil, fmt.Errorf("CGTv2 invalid static transaction count")
@@ -150,6 +163,36 @@ func cgtV2BundleGas(bundle *nutBundle) (uint64, error) {
 		total += tx.GasLimit
 	}
 	return total, nil
+}
+
+// CgtV2Profile describes a compiled initial activation.
+type CgtV2Profile struct {
+	Bridge         common.Address
+	TotalSupply    string
+	StaticDeposits []hexutil.Bytes
+}
+
+// CgtV2ProfileForChain returns the compiled profile, or nil if it is unresolved.
+func CgtV2ProfileForChain(chainID *big.Int) (*CgtV2Profile, error) {
+	if chainID == nil || !chainID.IsUint64() {
+		return nil, nil
+	}
+	network, ok := cgtV2Params(bigs.Uint64Strict(chainID))
+	if !ok || network.bridge == (common.Address{}) || network.bridge == cgtV2TemporaryL1Bridge {
+		return nil, nil
+	}
+	bundle, err := readCgtV2NUTBundle(network.bundle)
+	if err != nil {
+		return nil, fmt.Errorf("read compiled CGTv2 bundle for chain %s: %w", chainID, err)
+	}
+	if len(bundle.Transactions) == 0 {
+		return nil, nil
+	}
+	txs, err := bundle.toDepositTransactions()
+	if err != nil {
+		return nil, err
+	}
+	return &CgtV2Profile{Bridge: network.bridge, TotalSupply: network.totalSupply, StaticDeposits: txs}, nil
 }
 
 // CgtV2UpgradeGas returns the selected network bundle's checked one-time allowance.
@@ -182,6 +225,27 @@ func CgtV2UpgradeTransactions(chainID, migratedAmount *big.Int) ([]hexutil.Bytes
 	if err != nil {
 		return nil, 0, err
 	}
+	return cgtV2UpgradeTransactions(bundle, reserve)
+}
+
+// CgtV2UpgradeTransactionsFromBundle builds the same upgrade deposits as derivation
+// from an explicit NUT artifact and supply, for use by network-independent tooling.
+func CgtV2UpgradeTransactionsFromBundle(data []byte, totalSupply, migratedAmount *big.Int) ([]hexutil.Bytes, uint64, error) {
+	reserve, ok := cgtV2ReserveSeed(totalSupply, migratedAmount)
+	if !ok {
+		return nil, 0, fmt.Errorf("CGTv2 migrated amount exceeds fixed total supply or is invalid")
+	}
+	bundle, err := readCgtV2NUTBundle(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(bundle.Transactions) == 0 {
+		return nil, 0, fmt.Errorf("CGTv2 upgrade bundle is empty")
+	}
+	return cgtV2UpgradeTransactions(bundle, reserve)
+}
+
+func cgtV2UpgradeTransactions(bundle *nutBundle, reserve *big.Int) ([]hexutil.Bytes, uint64, error) {
 	txs, err := bundle.toDepositTransactions()
 	if err != nil {
 		return nil, 0, err
