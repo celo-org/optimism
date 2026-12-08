@@ -46,7 +46,7 @@ elif [ -n "${CIRCLE_PULL_REQUEST:-}" ]; then
   # call in resolve_pr_target_branch fails with 403. Compare every PR against a fixed branch
   # instead: the bare upstream tag while the rebase is under review, the celo-rebase-XX
   # branch once it is published.
-  TARGET_BRANCH="palango/celo-rebase-20-base"
+  TARGET_BRANCH="celo-rebase-20"
 else
   # Non-PR/manual branch jobs do not have a reliable source for the true base.
   # Use the repository default branch instead of CIRCLE_BRANCH so diff-based
