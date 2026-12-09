@@ -177,14 +177,6 @@ just lint-go                                   # golangci-lint + go mod tidy -di
 (The rust build/lint and the cold forge build each take ~15–20 min.) Then run tests (see
 "Bisect a broken test").
 
-CI skips the op-e2e action tests, which need a Rust engine build. Run the AltDA ones on every
-rebase: `TestAltDA_FinalizationAfterEthDAFailover` is the only end-to-end test of Celo's L2
-finalization during AltDA failover to EthDA.
-
-```bash
-RUST_JIT_BUILD=1 go test -timeout 60m ./op-e2e/actions/altda/...
-```
-
 ## 4. Repo-specific tasks
 
 ### op-geth (do this FIRST — see Conventions)
