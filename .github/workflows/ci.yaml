@@ -158,7 +158,8 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # op-node on op-reth, for tests that op-geth can't run: the AltDA action tests (incl. finalization
-  # after EthDA failover), whose engine is op-reth-test-engine.
+  # after EthDA failover), whose engine is op-reth-test-engine, and conductor failover, whose devstack
+  # chain activates Karst.
   rust-engine-e2e:
     name: Rust engine e2e
     runs-on: ubuntu-latest
@@ -166,6 +167,8 @@ jobs:
     env:
       REQUIRE_RUST_ENGINE: 1
       RUST_BINARY_PATH_OP_RETH_TEST_ENGINE: ${{ github.workspace }}/rust/target/release/op-reth-test-engine
+      RUST_BINARY_PATH_OP_RETH: ${{ github.workspace }}/rust/target/release/op-reth
+      DEVSTACK_L2EL_KIND: op-reth
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -195,12 +198,12 @@ jobs:
           workspaces: rust
           cache-workspace-crates: true
           save-if: ${{ github.event_name == 'push' }}
-      - name: Build op-reth-test-engine
+      - name: Build op-reth
         working-directory: rust
         env:
           # The binaries only feed these tests.
           CARGO_PROFILE_RELEASE_LTO: off
-        run: cargo build --release -p op-reth-test-engine --bin op-reth-test-engine
+        run: cargo build --release -p op-reth -p op-reth-test-engine --bin op-reth --bin op-reth-test-engine
       - name: Init contracts submodules
         run: git submodule update --init --recursive --depth 1 -- packages/contracts-bedrock/lib
       - name: Build contracts
@@ -208,6 +211,10 @@ jobs:
         run: just build-no-tests
       - name: Test AltDA actions
         run: gotestsum --format=standard-quiet --rerun-fails=2 --packages=./op-e2e/actions/altda -- -timeout=20m
+      - name: Test conductor failover
+        run: |
+          gotestsum --format=standard-quiet --rerun-fails=2 --packages=./op-acceptance-tests/tests/base/conductor \
+            -- -run '^TestFailoverOnActiveSequencerFailure$' -timeout=10m
 
   # BatchAuthenticator is the one contract Celo adds; op-batcher and op-node use its ABI.
   contracts:
