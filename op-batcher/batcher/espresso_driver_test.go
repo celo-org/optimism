@@ -7,15 +7,18 @@ package batcher
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	espressoLightClient "github.com/EspressoSystems/espresso-network/sdks/go/light-client"
 	espressoStreamers "github.com/EspressoSystems/espresso-streamers/op"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum-optimism/optimism/op-service/dial"
@@ -193,4 +196,127 @@ func TestSetupEspressoStreamer_NoAuthenticator(t *testing.T) {
 	streamer, err := batcher.setupEspressoStreamer(t.Context())
 	require.ErrorContains(t, err, "no BatchAuthenticator configured")
 	require.Nil(t, streamer)
+}
+
+// Startup must anchor to the exact populated local-safe reference at or above
+// the configured floor, retrying unavailable heads until timeout or cancellation.
+func TestWaitForLocalSafeHead(t *testing.T) {
+	anchor := eth.L2BlockRef{
+		Hash: common.Hash{10}, Number: 10, ParentHash: common.Hash{9}, Time: 100,
+		L1Origin: eth.BlockID{Hash: common.Hash{4}, Number: 4}, SequenceNumber: 2,
+	}
+	below := anchor
+	below.Number--
+	zeroHeight := anchor
+	zeroHeight.Number = 0
+
+	for _, scenario := range []struct {
+		name      string
+		floor     uint64
+		first     eth.L2BlockRef
+		firstErr  error
+		want      eth.L2BlockRef
+		wantCalls int
+		wantErr   error
+	}{
+		{name: "below floor", floor: 10, first: below, want: anchor, wantCalls: 2},
+		{name: "at floor", floor: 10, first: anchor, want: anchor, wantCalls: 1},
+		{name: "above floor", floor: 9, first: anchor, want: anchor, wantCalls: 1},
+		{name: "zero floor", first: zeroHeight, want: zeroHeight, wantCalls: 1},
+		{name: "transient RPC error", floor: 10, firstErr: errors.New("temporary RPC failure"), want: anchor, wantCalls: 2},
+		{name: "empty local-safe head", want: anchor, wantCalls: 2},
+		{name: "timeout", floor: 10, first: below, wantErr: context.DeadlineExceeded},
+		{name: "cancellation", floor: 10, first: below, wantErr: context.Canceled, wantCalls: 1},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				batcher, endpoints := setup(t, nil)
+				batcher.Config.NetworkTimeout = time.Second
+				batcher.Config.Espresso.CaffeinationHeightL2 = scenario.floor
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				calls := 0
+				client := &resetTestRollupClient{syncStatus: func(context.Context) (*eth.SyncStatus, error) {
+					calls++
+					safe, err := scenario.first, scenario.firstErr
+					if calls > 1 && scenario.wantErr == nil {
+						safe, err = anchor, nil
+					}
+					if scenario.wantErr == context.Canceled {
+						cancel()
+					}
+					return &eth.SyncStatus{
+						HeadL1:      eth.L1BlockRef{Number: genesisL1Origin},
+						LocalSafeL2: safe,
+					}, err
+				}}
+				batcher.EndpointProvider = &resetTestEndpointProvider{L2EndpointProvider: endpoints, client: client}
+				started := time.Now()
+
+				got, err := batcher.waitForLocalSafeHead(ctx)
+
+				require.Equal(t, scenario.want, got)
+				require.ErrorIs(t, err, scenario.wantErr)
+				if scenario.wantErr == context.DeadlineExceeded {
+					require.Equal(t, espressoAnchorTimeout, time.Since(started))
+				} else {
+					require.ErrorIs(t, ctx.Err(), scenario.wantErr)
+					require.Equal(t, time.Duration(scenario.wantCalls-1)*espressoAnchorRetryInterval, time.Since(started))
+				}
+				if scenario.wantCalls != 0 {
+					require.Equal(t, scenario.wantCalls, calls)
+				}
+			})
+		})
+	}
+}
+
+// Failed Espresso starts must cancel both contexts and leave no partial session
+// or workers, allowing the same batcher to start again after the fault is fixed.
+func TestBatchSubmitterEspressoFailedStartRetry(t *testing.T) {
+	for _, scenario := range []string{"node sync RPC failure", "TEE verifier lookup failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			batcher := newEspressoLifecycleTestBatcher(t)
+			t.Cleanup(func() { require.NoError(t, batcher.StopBatchSubmittingIfRunning(t.Context())) })
+			backend := batcher.batchAuth.backend.(*mockAuthBackend)
+			healthyL1 := batcher.L1Client
+			rpcErr := errors.New("startup RPC failed")
+			if scenario == "node sync RPC failure" {
+				batcher.Config.WaitNodeSync = true
+				batcher.L1Client = &mockFixedTimeL1Client{err: rpcErr}
+			} else {
+				backend.callErr = rpcErr
+			}
+
+			require.ErrorIs(t, batcher.StartBatchSubmitting(), rpcErr)
+			failedShutdown, failedKill, failedWorkers := batcher.shutdownCtx, batcher.killCtx, batcher.wg
+			assert.False(t, batcher.running)
+			assert.ErrorIs(t, failedShutdown.Err(), context.Canceled)
+			assert.ErrorIs(t, failedKill.Err(), context.Canceled)
+			require.Nil(t, batcher.espressoSession)
+			workersDone := make(chan struct{})
+			go func() { failedWorkers.Wait(); close(workersDone) }()
+			receiveTestValue(t, workersDone)
+
+			backend.callErr = nil
+			batcher.L1Client = healthyL1
+			require.NoError(t, batcher.StartBatchSubmitting())
+			require.True(t, batcher.running)
+			require.NotNil(t, batcher.espressoSession)
+			require.NotNil(t, batcher.espressoSession.streamer)
+			require.NotEqual(t, failedShutdown.Done(), batcher.shutdownCtx.Done())
+			require.NotEqual(t, failedKill.Done(), batcher.killCtx.Done())
+			require.NotSame(t, failedWorkers, batcher.wg)
+			require.NoError(t, batcher.shutdownCtx.Err())
+			require.NoError(t, batcher.killCtx.Err())
+			require.Same(t, batcher.shutdownCtx, batcher.espressoSession.submitter.ctx)
+			require.Same(t, batcher.wg, batcher.espressoSession.submitter.wg)
+
+			require.NoError(t, batcher.StopBatchSubmitting(t.Context()))
+			require.False(t, batcher.running)
+			require.Nil(t, batcher.espressoSession)
+			require.ErrorIs(t, batcher.shutdownCtx.Err(), context.Canceled)
+			require.ErrorIs(t, batcher.killCtx.Err(), context.Canceled)
+		})
+	}
 }

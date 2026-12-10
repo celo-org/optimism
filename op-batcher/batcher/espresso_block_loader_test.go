@@ -15,10 +15,12 @@ import (
 	"time"
 
 	espressoClient "github.com/EspressoSystems/espresso-network/sdks/go/client"
+	taggedbase64 "github.com/EspressoSystems/espresso-network/sdks/go/tagged-base64"
 	espressoCommon "github.com/EspressoSystems/espresso-network/sdks/go/types/common"
 	espressoStreamers "github.com/EspressoSystems/espresso-streamers/op"
 	"github.com/ethereum-optimism/optimism/op-batcher/metrics"
 	"github.com/ethereum-optimism/optimism/op-node/rollup"
+	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
 	opcrypto "github.com/ethereum-optimism/optimism/op-service/crypto"
 	"github.com/ethereum-optimism/optimism/op-service/dial"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
@@ -26,6 +28,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/signer"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/stretchr/testify/require"
 )
@@ -497,5 +500,65 @@ func TestEspressoClearStateCancellationReleasesStreamer(t *testing.T) {
 				requireEspressoStreamerUnlocked(t, batcher)
 			})
 		})
+	}
+}
+
+// A fetch failure preserves queued work and stops the range; the next range
+// resumes at the failed height without resubmitting its successful prefix.
+func TestEnqueueBlocksResumesAfterFetchFailure(t *testing.T) {
+	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
+	factory, address, err := opcrypto.ChainSignerFactoryFromConfig(batcher.Log,
+		"0000000000000000000000000000000000000000000000000000000000000001", "", "", signer.CLIConfig{})
+	require.NoError(t, err)
+	batcher.Espresso.ChainSigner = factory(batcher.RollupConfig.L2ChainID, address)
+
+	var submissions atomic.Int64
+	submitter, _ := newControlledSubmitter(t, &controlledEspressoClient{
+		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+			submissions.Add(1)
+			commitment := tx.Commit()
+			return taggedbase64.New("TX", commitment[:])
+		},
+		receipt: func(context.Context, *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
+			return espressoCommon.TransactionQueryData{}, nil
+		},
+	})
+	streamer := &reanchorTestStreamer{}
+	batcher.espressoSession = &espressoSession{streamer: streamer, submitter: submitter}
+
+	blocks := make([]*types.Block, 4)
+	refs := make([]eth.L2BlockRef, len(blocks))
+	parent := status.LocalSafeL2.Hash
+	for i := range blocks {
+		blocks[i] = newMiniL2BlockWithChainIDAndNumberParent(0, batcher.RollupConfig.L2ChainID,
+			big.NewInt(int64(11+i)), parent)
+		refs[i], err = derive.L2BlockToBlockRef(batcher.RollupConfig, blocks[i])
+		require.NoError(t, err)
+		parent = blocks[i].Hash()
+	}
+	status.UnsafeL2 = refs[3]
+	loader := &BlockLoader{batcher: batcher, queuedBlocks: []eth.L2BlockRef{refs[0]}, prevSyncStatus: status}
+	for _, wantQueued := range []int{2, 4} {
+		start := len(loader.queuedBlocks)
+		// Only register the successful prefix for this attempt, so fetching
+		// height 14 early or resubmitting height 12 is an unexpected RPC call.
+		for i := start; i < wantQueued; i++ {
+			endpoints.ethClient.ExpectBlockByNumber(blocks[i].Number(), blocks[i], nil)
+		}
+		if wantQueued == 2 {
+			endpoints.ethClient.ExpectBlockByNumber(blocks[2].Number(), nil, errors.New("transient fetch failure"))
+		}
+		next, action := loader.nextBlockRange(status)
+		require.Equal(t, EnqueueBlockAction(ActionEnqueue), action)
+		require.Equal(t, inclusiveBlockRange{refs[start].Number, 14}, next)
+		loader.EnqueueBlocks(t.Context(), next)
+		waitEspressoGroup(t, submitter)
+
+		require.Equal(t, refs[:wantQueued], loader.queuedBlocks)
+		require.Same(t, status, loader.prevSyncStatus)
+		require.EqualValues(t, wantQueued-1, submissions.Load(), "queued blocks must be submitted exactly once")
+		require.Zero(t, batcher.espressoClearEpoch)
+		require.Empty(t, streamer.positions)
+		endpoints.ethClient.AssertExpectations(t)
 	}
 }

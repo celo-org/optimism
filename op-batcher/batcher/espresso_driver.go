@@ -244,9 +244,9 @@ type espressoSession struct {
 
 // rollbackFailedStart undoes the startup state set at the top of StartBatchSubmitting
 // (running flag, shutdown/kill contexts) so a failed start does not wedge later
-// attempts behind "batcher is already running". Only the Espresso setup error paths
-// roll back: the upstream error paths (waitForL2Genesis, waitNodeSync) deliberately
-// keep upstream's behavior. Caller must hold l.mutex.
+// attempts behind "batcher is already running". Espresso starts also roll back
+// failures before session setup; non-Espresso starts retain upstream behavior.
+// Caller must hold l.mutex.
 func (l *BatchSubmitter) rollbackFailedStart() {
 	l.cancelShutdownCtx()
 	l.cancelKillCtx()
