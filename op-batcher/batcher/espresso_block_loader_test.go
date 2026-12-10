@@ -161,6 +161,55 @@ func TestNextBlockRangeZeroStatusFields(t *testing.T) {
 	}
 }
 
+// Reorgs and a safe head beyond the queue request a reset without changing the
+// queue; a matching safe head prunes only older entries and retains its anchor.
+func TestNextBlockRangeReconcilesQueuedBlocks(t *testing.T) {
+	queued := []eth.L2BlockRef{
+		{Number: 101, Hash: common.Hash{101}},
+		{Number: 102, Hash: common.Hash{102}},
+		{Number: 103, Hash: common.Hash{103}},
+	}
+	for _, scenario := range []struct {
+		name       string
+		queued     []eth.L2BlockRef
+		safe       eth.L2BlockRef
+		wantAction EnqueueBlockAction
+		wantRange  inclusiveBlockRange
+		wantQueue  []eth.L2BlockRef
+	}{
+		{
+			"safe-chain reorg", queued, eth.L2BlockRef{Number: 102, Hash: common.Hash{0xff}},
+			ActionReset, inclusiveBlockRange{}, queued,
+		},
+		{
+			"safe head beyond queue", queued[:2], eth.L2BlockRef{Number: 104, Hash: common.Hash{104}},
+			ActionReset, inclusiveBlockRange{}, queued[:2],
+		},
+		{
+			"canonical safe head within queue", queued, queued[1],
+			ActionEnqueue, inclusiveBlockRange{104, 105}, queued[1:],
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			loader := newTestBlockLoader(t)
+			loader.queuedBlocks = append([]eth.L2BlockRef(nil), scenario.queued...)
+			status := &eth.SyncStatus{
+				HeadL1:      eth.L1BlockRef{Number: 50},
+				CurrentL1:   eth.L1BlockRef{Number: 49},
+				LocalSafeL2: scenario.safe,
+				UnsafeL2:    eth.L2BlockRef{Number: 105, Hash: common.Hash{105}},
+			}
+
+			r, action := loader.nextBlockRange(status)
+
+			require.Equal(t, scenario.wantAction, action)
+			require.Equal(t, scenario.wantRange, r)
+			require.Equal(t, scenario.wantQueue, loader.queuedBlocks)
+			require.Same(t, status, loader.prevSyncStatus)
+		})
+	}
+}
+
 // A fetched block with the wrong parent must clear the queued fork and channel
 // manager, invalidate stale snapshots, and re-anchor without submitting the block.
 func TestEnqueueBlocksReorgClearsState(t *testing.T) {
