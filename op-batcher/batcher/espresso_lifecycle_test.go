@@ -333,35 +333,38 @@ func TestEspressoPersistentSubmitFailureDiagnostics(t *testing.T) {
 	require.EqualValues(t, failures+1, recovered.AttrValue("attempts"))
 }
 
-// A submit hash that does not match the local commitment is not trusted: the
-// submitter backs off and resubmits rather than verifying the wrong hash.
-func TestEspressoSubmitRejectsMismatchedHash(t *testing.T) {
-	c := newEspressoTestClock()
+// A node that accepts a transaction but keeps reporting the wrong hash does not
+// stall it: the submitter logs the mismatch and confirms under the locally
+// computed hash, without resubmitting.
+func TestEspressoSubmitMismatchedHashConfirmsWithLocalHash(t *testing.T) {
+	logger, logs := testlog.CaptureLogger(t, log.LevelDebug)
 	tx := espressoCommon.Transaction{Namespace: 1}
+	expected, err := espressoTestHash(tx)
+	require.NoError(t, err)
 	var submissions atomic.Int64
 	queried := make(chan string, 4)
 	client := &controlledEspressoClient{
-		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
-			if submissions.Add(1) == 1 {
-				return espressoTestHash(espressoCommon.Transaction{Namespace: 99})
-			}
-			return espressoTestHash(tx)
+		submit: func(context.Context, espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+			submissions.Add(1)
+			return espressoTestHash(espressoCommon.Transaction{Namespace: 99})
 		},
 		receipt: func(_ context.Context, hash *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
 			queried <- hash.String()
+			if hash.String() != expected.String() {
+				return espressoCommon.TransactionQueryData{}, sdkclient.ErrEphemeral
+			}
 			return espressoCommon.TransactionQueryData{Transaction: tx, Hash: hash}, nil
 		},
 	}
-	s, _ := newControlledSubmitter(t, client, withTestClock(c))
+	s, _ := newControlledSubmitter(t, client, withTestClock(newEspressoTestClock()), WithEspressoLogger(logger))
 	require.NoError(t, s.SubmitTransaction(&tx))
-	delay := receiveTestValue(t, c.sleeps)
-	require.Empty(t, queried, "a mismatched hash must not be verified")
-	c.AdvanceTime(delay)
-	expected, err := espressoTestHash(tx)
-	require.NoError(t, err)
-	require.Equal(t, expected.String(), receiveTestValue(t, queried))
 	waitEspressoGroup(t, s)
-	require.EqualValues(t, 2, submissions.Load())
+
+	require.EqualValues(t, 1, submissions.Load())
+	require.Equal(t, expected.String(), receiveTestValue(t, queried))
+	require.Empty(t, queried)
+	require.NotNil(t, logs.FindLog(testlog.NewMessageFilter("Espresso returned mismatched transaction hash; confirming with the local hash")))
+	require.NotNil(t, logs.FindLog(testlog.NewMessageFilter("Transaction confirmed on Espresso")))
 }
 
 // A receipt whose transaction does not match the submitted commitment does not

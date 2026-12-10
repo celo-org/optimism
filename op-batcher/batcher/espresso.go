@@ -261,10 +261,6 @@ func NewEspressoTransactionSubmitter(options ...EspressoTransactionSubmitterOpti
 // usual windows decide when to resubmit.
 var errMismatchedReceipt = fmt.Errorf("%w: receipt transaction does not match submitted commitment", espressoClient.ErrEphemeral)
 
-// errMismatchedSubmitHash marks a submission whose returned hash does not match
-// the local commitment; the submission is retried.
-var errMismatchedSubmitHash = errors.New("submitted transaction hash does not match commitment")
-
 // espressoSubmitFailureReportInterval bounds how often a transaction that keeps
 // failing to submit is reported at Error level.
 const espressoSubmitFailureReportInterval = time.Minute
@@ -398,19 +394,19 @@ func (s *espressoTransactionSubmitter) submitToEspresso(ctx context.Context, tx 
 		s.logEspressoRequestError("submit", err)
 		switch evaluateSubmission(err) {
 		case Handle:
-			// Only accept a hash that matches the locally computed commitment;
-			// otherwise back off and resubmit rather than verify the wrong hash.
+			// The node accepted the transaction. Confirm it under the locally
+			// computed hash rather than the returned one, so a node that reports
+			// the wrong hash cannot keep a valid transaction from being confirmed.
 			if !hashMatchesCommitment(hash, txCommitment) {
-				s.logger.Error("Espresso returned mismatched transaction hash", "expected", expectedHash, "got", hash)
-				err = errMismatchedSubmitHash
-				break
+				s.logger.Error("Espresso returned mismatched transaction hash; confirming with the local hash",
+					"expected", expectedHash, "got", hash)
 			}
 			if attempt > 0 {
-				s.logger.Info("Espresso submission recovered", "hash", hash,
+				s.logger.Info("Espresso submission recovered", "hash", expectedHash,
 					"attempts", attempt+1, "failingFor", s.clock.Now().Sub(firstFailure))
 			}
-			s.logger.Info("Submitted transaction to Espresso", "hash", hash)
-			return hash, true
+			s.logger.Info("Submitted transaction to Espresso", "hash", expectedHash)
+			return expectedHash, true
 		case Skip:
 			return nil, false
 		}
