@@ -227,12 +227,18 @@ func (l *BatchSubmitter) StartBatchSubmitting() error {
 	l.wg = &sync.WaitGroup{}
 
 	if err := l.waitForL2Genesis(); err != nil {
+		if l.Config.Espresso.Enabled {
+			l.rollbackFailedStart()
+		}
 		return fmt.Errorf("error waiting for L2 genesis: %w", err)
 	}
 
 	if l.Config.WaitNodeSync {
 		err := l.waitNodeSync()
 		if err != nil {
+			if l.Config.Espresso.Enabled {
+				l.rollbackFailedStart()
+			}
 			return fmt.Errorf("error waiting for node sync: %w", err)
 		}
 	}
