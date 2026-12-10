@@ -294,19 +294,30 @@ func TestEspressoLoadingLoopPublishesWhileOutOfSync(t *testing.T) {
 	}
 }
 
-// Empty or already-safe candidates must stop the drain without advancing the
-// cursor or adding a block; an already-safe candidate re-anchors to the safe head.
+// Empty, already-safe, or canceled reads stop without advancing or buffering;
+// only an already-safe batch re-anchors to the safe head.
 func TestEspressoLoadBatchStopsWithoutAdvancing(t *testing.T) {
-	for _, scenario := range []string{"empty", "stale"} {
+	for _, scenario := range []string{"empty", "stale", "canceled after Peek"} {
 		t.Run(scenario, func(t *testing.T) {
-			batcher, streamer, status := newEspressoLoadingTest(t)
+			batcher, _, status := newEspressoLoadingTestBatcher(t)
 			batch, _ := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-			if scenario == "stale" {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			streamer := &gatedLoadingStreamer{batch: batch}
+			batcher.espressoSession = &espressoSession{streamer: streamer}
+			switch scenario {
+			case "empty":
+				streamer.batch = nil
+			case "stale":
 				batch.BatchHeader.Number = big.NewInt(9)
-				streamer.batches = []*derivation.EspressoBatch{batch}
+			case "canceled after Peek":
+				streamer.onPeek = cancel
 			}
 
-			require.Equal(t, espressoLoadStop, batcher.espressoLoadBatch(t.Context(), status, 0))
+			require.Equal(t, espressoLoadStop, batcher.espressoLoadBatch(ctx, status, 0))
+			if scenario == "canceled after Peek" {
+				require.ErrorIs(t, ctx.Err(), context.Canceled)
+			}
 			requireEspressoStreamerUnlocked(t, batcher)
 			require.Zero(t, streamer.advanceCalls)
 			require.Empty(t, batcher.channelMgr.blocks)
