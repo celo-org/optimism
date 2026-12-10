@@ -97,6 +97,18 @@ func newResetRPCTest(t *testing.T) (*BatchSubmitter, *reanchorTestStreamer, <-ch
 	return batcher, streamer, requests, replies
 }
 
+// requirePendingResetState checks that a pending reset keeps the streamer locked
+// and preserves the fixture's queued block, origin, epoch, and cursor.
+func requirePendingResetState(t *testing.T, batcher *BatchSubmitter, streamer *reanchorTestStreamer, tip common.Hash, origin eth.BlockID, epoch uint64) {
+	t.Helper()
+	requireEspressoStreamerLocked(t, batcher)
+	require.Equal(t, tip, batcher.channelMgr.tip)
+	require.Len(t, batcher.channelMgr.blocks, 1)
+	require.Equal(t, origin, batcher.channelMgr.l1OriginLastSubmittedChannel)
+	require.Equal(t, epoch, batcher.espressoClearEpoch)
+	require.Empty(t, streamer.positions, "a pending reset must not move the cursor")
+}
+
 func newTestBlockLoader(t *testing.T) *BlockLoader {
 	return &BlockLoader{
 		batcher: &BatchSubmitter{
@@ -146,6 +158,8 @@ func TestNextBlockRangeZeroStatusFields(t *testing.T) {
 	}
 }
 
+// A fetched block with the wrong parent must clear the queued fork and channel
+// manager, invalidate stale snapshots, and re-anchor without submitting the block.
 func TestEnqueueBlocksReorgClearsState(t *testing.T) {
 	batcher, endpoints := setup(t, nil)
 	batcher.Config.NetworkTimeout = time.Second
@@ -383,6 +397,8 @@ func TestEspressoClearStateUsesOneSyncSnapshot(t *testing.T) {
 	}
 }
 
+// RPC errors, empty safe heads, and RPC deadlines must preserve the old state
+// while reset retries. The first valid response must clear and re-anchor together.
 func TestEspressoClearStateRetriesWithoutPartialReset(t *testing.T) {
 	for _, failure := range []string{"RPC error", "zero local-safe head", "RPC deadline"} {
 		t.Run(failure, func(t *testing.T) {
@@ -401,10 +417,7 @@ func TestEspressoClearStateRetriesWithoutPartialReset(t *testing.T) {
 
 				rpcCtx := <-requests
 				synctest.Wait()
-				requireEspressoStreamerLocked(t, batcher)
-				require.Equal(t, oldTip, batcher.channelMgr.tip)
-				require.Len(t, batcher.channelMgr.blocks, 1)
-				require.Empty(t, streamer.positions)
+				requirePendingResetState(t, batcher, streamer, oldTip, oldOrigin, oldEpoch)
 
 				switch failure {
 				case "RPC deadline":
@@ -419,12 +432,7 @@ func TestEspressoClearStateRetriesWithoutPartialReset(t *testing.T) {
 					require.ErrorIs(t, rpcCtx.Err(), context.DeadlineExceeded)
 					require.NoError(t, ctx.Err(), "an RPC deadline must not cancel the whole reset")
 				}
-				requireEspressoStreamerLocked(t, batcher)
-				require.Equal(t, oldTip, batcher.channelMgr.tip)
-				require.Len(t, batcher.channelMgr.blocks, 1)
-				require.Equal(t, oldOrigin, batcher.channelMgr.l1OriginLastSubmittedChannel)
-				require.Equal(t, oldEpoch, batcher.espressoClearEpoch)
-				require.Empty(t, streamer.positions, "a failed attempt must not move the cursor")
+				requirePendingResetState(t, batcher, streamer, oldTip, oldOrigin, oldEpoch)
 
 				// Advance the real retry ticker without waiting five wall-clock seconds.
 				time.Sleep(5 * time.Second)
@@ -450,6 +458,8 @@ func TestEspressoClearStateRetriesWithoutPartialReset(t *testing.T) {
 	}
 }
 
+// Cancelling a reset during its RPC or retry wait must release the streamer lock,
+// stop retries, and invalidate stale snapshots without inventing a re-anchor target.
 func TestEspressoClearStateCancellationReleasesStreamer(t *testing.T) {
 	for _, phase := range []string{"during RPC", "between retries"} {
 		t.Run(phase, func(t *testing.T) {
@@ -471,12 +481,7 @@ func TestEspressoClearStateCancellationReleasesStreamer(t *testing.T) {
 					replies <- resetTestSyncResult{err: errors.New("temporary RPC failure")}
 				}
 				synctest.Wait()
-				requireEspressoStreamerLocked(t, batcher)
-				require.Equal(t, oldTip, batcher.channelMgr.tip)
-				require.Len(t, batcher.channelMgr.blocks, 1)
-				require.Equal(t, oldOrigin, batcher.channelMgr.l1OriginLastSubmittedChannel)
-				require.Equal(t, oldEpoch, batcher.espressoClearEpoch)
-				require.Empty(t, streamer.positions)
+				requirePendingResetState(t, batcher, streamer, oldTip, oldOrigin, oldEpoch)
 
 				cancel()
 				<-done

@@ -294,6 +294,8 @@ func TestEspressoLoadingLoopPublishesWhileOutOfSync(t *testing.T) {
 	}
 }
 
+// Empty or already-safe candidates must stop the drain without advancing the
+// cursor or adding a block; an already-safe candidate re-anchors to the safe head.
 func TestEspressoLoadBatchStopsWithoutAdvancing(t *testing.T) {
 	for _, scenario := range []string{"empty", "stale"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -375,6 +377,9 @@ func TestEspressoLoadBatchResetReleasesStreamer(t *testing.T) {
 	}
 }
 
+// A loader reset must wait until an in-flight batch has been added and its cursor
+// advanced. The reset then invalidates the old snapshot, while a fresh snapshot
+// can load the canonical replacement below the old safe floor.
 func TestEspressoLoaderResetWaitsForInFlightBatch(t *testing.T) {
 	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
 	batch11, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
@@ -455,6 +460,9 @@ func TestEspressoLoaderResetWaitsForInFlightBatch(t *testing.T) {
 	requireEspressoStreamerUnlocked(t, batcher)
 }
 
+// Loading and reconciliation that start during a reset must reject their old
+// snapshots after it completes or is cancelled, without consuming a candidate
+// or updating the reconciliation baseline.
 func TestEspressoPendingResetInvalidatesLoadingAndReconciliation(t *testing.T) {
 	for _, scenario := range []string{"success", "cancellation"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -526,6 +534,8 @@ func TestEspressoPendingResetInvalidatesLoadingAndReconciliation(t *testing.T) {
 	}
 }
 
+// Reconciliation must hold the streamer lock while re-anchoring, so loading
+// cannot observe a cursor that disagrees with the cleared channel manager.
 func TestEspressoReconciliationHoldsStreamerLock(t *testing.T) {
 	batcher, _, status := newEspressoLoadingTestBatcher(t)
 	_, block12 := newEspressoLoadingBatch(t, batcher, 12, common.Hash{11})
@@ -555,6 +565,8 @@ func TestEspressoReconciliationHoldsStreamerLock(t *testing.T) {
 	requireEspressoStreamerUnlocked(t, batcher)
 }
 
+// A reset that lands during SyncStatus must invalidate that loading-loop tick
+// before it can consume a replacement or re-anchor to the obsolete safe head.
 func TestEspressoLoadingLoopInvalidatesSnapshotFetchedDuringReset(t *testing.T) {
 	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
 	oldStatus := *status
