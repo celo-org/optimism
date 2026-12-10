@@ -628,7 +628,8 @@ func (l *BatchSubmitter) espressoLoadBatch(ctx context.Context, status *eth.Sync
 	peekCtx, cancel := context.WithTimeout(ctx, l.Config.NetworkTimeout)
 	batch := l.espressoSession.streamer.Peek(peekCtx)
 	cancel()
-	if batch == nil {
+	// Peek may return a cached batch even after the loading context is canceled.
+	if ctx.Err() != nil || batch == nil {
 		return espressoLoadStop
 	}
 
