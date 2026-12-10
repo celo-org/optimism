@@ -379,6 +379,8 @@ func TestEspressoLoadBatchResetReleasesStreamer(t *testing.T) {
 	}
 }
 
+// An obsolete reset request must preserve work queued after a completed reset.
+// A request from the current epoch must still be allowed to clear that work.
 func TestEspressoClearStatePreservesFreshWorkAfterReset(t *testing.T) {
 	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
 	streamer := &loadingTestStreamer{}
@@ -402,8 +404,20 @@ func TestEspressoClearStatePreservesFreshWorkAfterReset(t *testing.T) {
 	require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions)
 	endpoints.rollupClient.AssertNumberOfCalls(t, "SyncStatus", 1)
 	requireEspressoStreamerUnlocked(t, batcher)
+
+	// A later rejection can refer to the fresh state, so it must not be
+	// coalesced with the completed reset from the previous epoch.
+	batcher.espressoClearStateIfEpochMatches(t.Context(), epoch+1)
+	require.EqualValues(t, epoch+2, batcher.espressoClearEpoch)
+	require.Empty(t, batcher.channelMgr.blocks)
+	require.Zero(t, batcher.channelMgr.tip)
+	require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2, status.LocalSafeL2}, streamer.positions)
+	endpoints.rollupClient.AssertNumberOfCalls(t, "SyncStatus", 2)
+	requireEspressoStreamerUnlocked(t, batcher)
 }
 
+// Overlapping reset requests from the same epoch must perform only one clear,
+// even when the first reset releases the streamer lock during its RPC.
 func TestEspressoClearStateSkipsAfterConcurrentReset(t *testing.T) {
 	batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
 	const epoch = uint64(7)
@@ -531,6 +545,8 @@ func TestEspressoLoaderResetWaitsForInFlightBatch(t *testing.T) {
 	requireEspressoStreamerUnlocked(t, batcher)
 }
 
+// Loading and reconciliation must pause while the reset RPC runs without the
+// streamer lock, then reject pre-reset snapshots after success or cancellation.
 func TestEspressoPendingResetInvalidatesLoadingAndReconciliation(t *testing.T) {
 	for _, scenario := range []string{"success", "cancellation"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -601,6 +617,8 @@ func TestEspressoPendingResetInvalidatesLoadingAndReconciliation(t *testing.T) {
 	}
 }
 
+// Pending Espresso resets must preserve ready frames until canonical work can
+// be published; non-Espresso publication must ignore the pending marker.
 func TestEspressoPendingResetExcludesPublication(t *testing.T) {
 	for _, mode := range []struct {
 		name    string
@@ -685,6 +703,38 @@ func TestEspressoPendingResetExcludesPublication(t *testing.T) {
 			requireEspressoStreamerUnlocked(t, batcher)
 		})
 	}
+}
+
+// Non-Espresso publication must consume ready channel data without acquiring the
+// streamer mutex, even if that mutex is held and its reset marker is set.
+func TestNonEspressoPublicationIgnoresStreamerLock(t *testing.T) {
+	batcher, _, status := newEspressoLoadingTestBatcher(t)
+	batcher.Config.Espresso.Enabled = false
+	cfg := defaultTestChannelConfig()
+	cfg.CompressorConfig.TargetOutputSize = 1
+	batcher.channelMgr = NewChannelManager(batcher.Log, batcher.Metr, cfg, batcher.RollupConfig)
+	_, block := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
+	require.NoError(t, batcher.channelMgr.AddL2Block(block))
+	channel, err := batcher.channelMgr.getReadyChannel(status.HeadL1.ID(), pubInfo{})
+	require.NoError(t, err)
+	require.True(t, channel.HasTxData())
+
+	batcher.espressoStreamerMutex.Lock()
+	batcher.espressoResetPending = true
+	done := make(chan struct{})
+	var extracted txData
+	var publicationErr error
+	t.Cleanup(func() {
+		batcher.espressoStreamerMutex.Unlock()
+		receiveTestValue(t, done)
+	})
+	go func() {
+		defer close(done)
+		extracted, publicationErr = batcher.txDataForPublication(status.HeadL1.ID(), false, pubInfo{})
+	}()
+	receiveTestValue(t, done)
+	require.NoError(t, publicationErr)
+	require.Positive(t, extracted.Len())
 }
 
 func TestEspressoReconciliationHoldsStreamerLock(t *testing.T) {
