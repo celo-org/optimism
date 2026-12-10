@@ -166,7 +166,7 @@ type BatchSubmitter struct {
 	// and each clear + re-anchor, but is released during reset RPCs and retry waits.
 	espressoStreamerMutex sync.Mutex
 	espressoClearEpoch    uint64 // bumped by every clearState; invalidates stale loading snapshots
-	espressoResetPending  bool   // excludes loading and reconciliation while a clear fetches its target
+	espressoResetPending  bool   // pauses loading, reconciliation, and publication while a clear fetches its target
 
 	// batchAuth is the binding to the BatchAuthenticator contract, shared by
 	// registerBatcher, resolveTEEVerifierAddress, the checkBatcherActive gate
@@ -913,9 +913,10 @@ func (l *BatchSubmitter) clearState(ctx context.Context) {
 	l.clearStateWithResetLock(ctx)
 }
 
-// clearStateWithResetLock requires espressoResetMutex. Pending state excludes
-// loading and reconciliation while target RPCs and retry waits run without the
-// streamer lock. Any in-flight batch finishes before pending state is set.
+// clearStateWithResetLock requires espressoResetMutex, which serializes reset
+// callers only. Loading, reconciliation, and publication use espressoStreamerMutex,
+// released during target RPCs and retry waits, so they need the pending marker to
+// pause. Any in-flight batch finishes before pending state is set.
 func (l *BatchSubmitter) clearStateWithResetLock(ctx context.Context) {
 	l.espressoStreamerMutex.Lock()
 	l.espressoResetPending = true
@@ -1029,16 +1030,18 @@ func (l *BatchSubmitter) publishTxToL1(ctx context.Context, queue *txmgr.Queue[t
 // txDataForPublication excludes new channel consumption during a pending
 // Espresso reset, including publication triggered by an earlier signal.
 func (l *BatchSubmitter) txDataForPublication(l1Head eth.BlockID, isThrottling bool, pi pubInfo) (txData, error) {
-	l.espressoStreamerMutex.Lock()
-	paused := l.Config.Espresso.Enabled && l.espressoResetPending
-	if !paused {
+	if l.Config.Espresso.Enabled {
+		l.espressoStreamerMutex.Lock()
+		if l.espressoResetPending {
+			l.espressoStreamerMutex.Unlock()
+			return emptyTxData, io.EOF
+		}
 		l.channelMgrMutex.Lock()
-	}
-	// Release the streamer lock before TxData can make a gas-price RPC.
-	l.espressoStreamerMutex.Unlock()
-
-	if paused {
-		return emptyTxData, io.EOF
+		// Hand off to the channel-manager lock before releasing reset exclusion.
+		// TxData may make a gas-price RPC, so it must not hold the streamer lock.
+		l.espressoStreamerMutex.Unlock()
+	} else {
+		l.channelMgrMutex.Lock()
 	}
 	defer l.channelMgrMutex.Unlock()
 	return l.channelMgr.TxData(l1Head, isThrottling, pi)
