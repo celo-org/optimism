@@ -233,8 +233,9 @@ func setupConductor(
 			UnsafeInterval: 30,
 			SafeInterval:   30,
 		},
-		RollupCfg:      rollupCfg,
-		RPCEnableProxy: true,
+		RollupCfg:       rollupCfg,
+		RPCEnableProxy:  true,
+		HTTPBodyLimitMB: 5,
 		LogConfig: logcli.CLIConfig{
 			Level: log.LevelDebug,
 			Color: false,
