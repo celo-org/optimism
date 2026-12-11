@@ -1,0 +1,244 @@
+name: CI
+
+# Covers what Celo ships from this repo: the binaries docker-publish-release.yaml releases, the
+# directories they are built from that Celo modifies (GO_PACKAGES), and the Celo-specific tests
+# outside them. Tool versions come from mise.toml.
+#
+# Only pushes save caches; PRs restore them. One run's caches take ~2.3 GB of the repo's 10 GB.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - 'celo-rebase-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_PACKAGES: ./op-node/... ./op-batcher/... ./op-service/... ./op-core/... ./op-alt-da/... ./op-chain-ops/addresses/... ./op-chain-ops/cmd/check-cgtv2/... ./op-chain-ops/foundry/... ./op-chain-ops/genesis/... ./op-chain-ops/script/... ./op-chain-ops/solc/... ./op-chain-ops/srcmap/... ./espresso/... ./packages/contracts-bedrock/scripts/checks/...
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go-test:
+    name: Go tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c1ecc8f748cd28cdeabf76dab3cccde4ce692fe4 # v4.0.0
+        with:
+          version: 2026.10.21
+          install_args: go just jq yq anvil forge gotestsum
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: cache
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-test-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-test-${{ hashFiles('go.sum') }}-
+            go-test-
+      - name: Build superchain-configs.zip
+        run: just build-superchain-go
+      - name: Build binaries
+        run: go build ./op-node/cmd ./op-batcher/cmd
+      - name: Test
+        run: gotestsum --format=standard-quiet --rerun-fails=2 --packages="$GO_PACKAGES" -- -timeout=20m
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  go-lint:
+    name: Go lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c1ecc8f748cd28cdeabf76dab3cccde4ce692fe4 # v4.0.0
+        with:
+          version: 2026.10.21
+          install_args: go just jq yq golangci-lint mockery
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: cache
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: go-lint-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-lint-${{ hashFiles('go.sum') }}-
+            go-lint-
+      - name: Build superchain-configs.zip
+        run: just build-superchain-go
+      - name: Build linter
+        run: just build-customlint
+      - name: Lint
+        run: |
+          # shellcheck disable=SC2086 # one package per word
+          ./linter/bin/op-golangci-lint run $GO_PACKAGES
+      # Type-checks the packages outside GO_PACKAGES, including their tests.
+      - name: Vet
+        run: go vet ./...
+      - name: Check go.mod is tidy
+        run: go mod tidy -diff
+      - name: Check generated mocks
+        run: |
+          just generate-mocks-op-node generate-mocks-op-service
+          git diff --exit-code
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # op-node and op-batcher against Celo op-geth: fee routing (system/fees), AltDA failover to EthDA
+  # (system/altda), batcher DA (system/da), derivation and sync (system/verifier, system/p2p),
+  # deposits and withdrawals (system/bridge), runtime config (system/runcfg) and Isthmus
+  # (system/isthmus).
+  go-e2e:
+    name: Go e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c1ecc8f748cd28cdeabf76dab3cccde4ce692fe4 # v4.0.0
+        with:
+          version: 2026.10.21
+          install_args: go just jq yq forge gotestsum
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: cache
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-e2e-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-e2e-${{ hashFiles('go.sum') }}-
+            go-e2e-
+      - name: Init contracts submodules
+        run: git submodule update --init --recursive --depth 1 -- packages/contracts-bedrock/lib
+      - name: Build superchain-configs.zip
+        run: just build-superchain-go
+      # op-e2e deploys from these artifacts with op-deployer, which never compiles.
+      - name: Build contracts
+        working-directory: packages/contracts-bedrock
+        run: just build-no-tests
+      - name: Test
+        run: |
+          gotestsum --format=standard-quiet --rerun-fails=2 --packages="./op-e2e/opgeth \
+            ./op-e2e/system/fees ./op-e2e/system/altda ./op-e2e/system/da \
+            ./op-e2e/system/verifier ./op-e2e/system/p2p ./op-e2e/system/bridge \
+            ./op-e2e/system/runcfg ./op-e2e/system/isthmus" -- -timeout=30m
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name == 'push'
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # op-node on op-reth, for tests that op-geth can't run: the AltDA action tests (incl. finalization
+  # after EthDA failover), whose engine is op-reth-test-engine, and conductor failover, whose devstack
+  # chain activates Karst.
+  rust-engine-e2e:
+    name: Rust engine e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      REQUIRE_RUST_ENGINE: 1
+      RUST_BINARY_PATH_OP_RETH_TEST_ENGINE: ${{ github.workspace }}/rust/target/release/op-reth-test-engine
+      RUST_BINARY_PATH_OP_RETH: ${{ github.workspace }}/rust/target/release/op-reth
+      DEVSTACK_L2EL_KIND: op-reth
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c1ecc8f748cd28cdeabf76dab3cccde4ce692fe4 # v4.0.0
+        with:
+          version: 2026.10.21
+          install_args: go just jq yq forge gotestsum
+      # Reuses Go e2e's cache without saving its own.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-e2e-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-e2e-${{ hashFiles('go.sum') }}-
+            go-e2e-
+      # Also checks out the superchain-registry submodule, which op-reth's build reads.
+      - name: Build superchain-configs.zip
+        run: just build-superchain-go
+      - name: Install Rust toolchain
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          cache-workspace-crates: true
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Build op-reth
+        working-directory: rust
+        env:
+          # The binaries only feed these tests.
+          CARGO_PROFILE_RELEASE_LTO: off
+        run: cargo build --release -p op-reth -p op-reth-test-engine --bin op-reth --bin op-reth-test-engine
+      - name: Init contracts submodules
+        run: git submodule update --init --recursive --depth 1 -- packages/contracts-bedrock/lib
+      - name: Build contracts
+        working-directory: packages/contracts-bedrock
+        run: just build-no-tests
+      - name: Test AltDA actions
+        run: gotestsum --format=standard-quiet --rerun-fails=2 --packages=./op-e2e/actions/altda -- -timeout=20m
+      - name: Test conductor failover
+        run: |
+          gotestsum --format=standard-quiet --rerun-fails=2 --packages=./op-acceptance-tests/tests/base/conductor \
+            -- -run '^TestFailoverOnActiveSequencerFailure$' -timeout=10m
+
+  # BatchAuthenticator is the one contract Celo adds; op-batcher and op-node use its ABI.
+  contracts:
+    name: Contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c1ecc8f748cd28cdeabf76dab3cccde4ce692fe4 # v4.0.0
+        with:
+          version: 2026.10.21
+          install_args: forge
+      - name: Init contracts submodules
+        run: git submodule update --init --recursive --depth 1 -- packages/contracts-bedrock/lib
+      - name: Test BatchAuthenticator
+        working-directory: packages/contracts-bedrock
+        env:
+          FOUNDRY_PROFILE: liteci
+          # `just test` runs the L1 tests on this hardfork.
+          FOUNDRY_HARDFORK: amsterdam
+        shell: bash # sets pipefail
+        # forge exits 0 when no test matches, so check the report.
+        run: |
+          forge test --match-path test/L1/BatchAuthenticator.t.sol --junit | tee "$RUNNER_TEMP/junit.xml"
+          ./scripts/checks/check-junit-tests-ran.sh "$RUNNER_TEMP/junit.xml"
