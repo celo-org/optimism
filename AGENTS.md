@@ -54,6 +54,10 @@ The OP Stack includes significant Rust implementations:
 - **op-e2e**: End-to-end testing framework
 - **op-acceptance-tests**: Acceptance test suite
 
+## Test Documentation
+
+Always add a short comment above each test function explaining the scenario and expected behavior. Keep these comments accurate when updating tests; describe the regression or invariant rather than merely restating the function name.
+
 ## Subdirectory Instructions
 
 Some subdirectories have their own CLAUDE.md with domain-specific conventions. Read the relevant file before working in that area — do not read them all upfront.
