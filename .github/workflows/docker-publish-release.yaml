@@ -28,7 +28,7 @@ jobs:
       tags: ${{ steps.set_tags.outputs.tags }}
       version: ${{ steps.set_tags.outputs.version }}
 
-  # Build op-node and op-batcher using docker-bake and push to devopsre/celo-blockchain-public registry
+  # Build op-node, op-batcher and op-conductor using docker-bake and push to devopsre/celo-blockchain-public registry
   build-op-stack:
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -65,7 +65,7 @@ jobs:
           push: true
           source: .
           files: docker-bake.hcl
-          targets: op-node,op-batcher
+          targets: op-node,op-batcher,op-conductor
           set: |
             *.labels.org.opencontainers.image.version=${{ env.GIT_VERSION }}
             *.labels.org.opencontainers.image.revision=${{ env.GIT_COMMIT }}
@@ -121,4 +121,16 @@ jobs:
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}/op-batcher
           subject-digest: ${{ steps.op_batcher_digest.outputs.digest }}
+          push-to-registry: true
+      - name: Resolve op-conductor image digest
+        id: op_conductor_digest
+        run: |
+          image_tag="${IMAGE_TAGS%%,*}"
+          digest="$(crane digest "${REGISTRY}/${REPOSITORY}/op-conductor:${image_tag}")"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+      - name: Attest op-conductor image
+        uses: actions/attest@v4.1.0
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.REPOSITORY }}/op-conductor
+          subject-digest: ${{ steps.op_conductor_digest.outputs.digest }}
           push-to-registry: true
