@@ -45,8 +45,13 @@ func (s *loadingTestStreamer) AdvancePosition() {
 
 func (s *loadingTestStreamer) SetBatchPosition(position eth.L2BlockRef) {
 	s.positions = append(s.positions, position)
-	// Re-anchoring invalidates the scripted candidate; a real streamer would
-	// fetch again from its new position.
+	// Like the SDK cache, retain a candidate that extends the new anchor.
+	if s.advanceCalls < len(s.batches) {
+		next := s.batches[s.advanceCalls]
+		if next.Number() == position.Number+1 && next.BatchHeader.ParentHash == position.Hash {
+			return
+		}
+	}
 	s.batches = nil
 }
 
@@ -118,6 +123,9 @@ func (s *gatedLoadingStreamer) SetBatchPosition(position eth.L2BlockRef) {
 	defer s.mu.Unlock()
 	s.positions = append(s.positions, position)
 	s.operations = append(s.operations, "re-anchor")
+	if s.batch != nil && s.batch.Number() == position.Number+1 && s.batch.BatchHeader.ParentHash == position.Hash {
+		return
+	}
 	s.batch = nil
 }
 
@@ -256,12 +264,65 @@ func TestEspressoLoadingLoopDrainsConsecutiveBatches(t *testing.T) {
 	runEspressoLoadingUntilPublish(t, batcher)
 
 	require.Equal(t, 2, streamer.advanceCalls)
-	require.Empty(t, streamer.positions)
+	require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions)
 	require.Len(t, batcher.channelMgr.blocks, 2)
 	require.Equal(t, block11.Hash(), batcher.channelMgr.blocks[0].Hash())
 	require.Equal(t, block12.Hash(), batcher.channelMgr.blocks[1].Hash())
 	require.Equal(t, block12.Hash(), batcher.channelMgr.tip)
 	requireEspressoStreamerUnlocked(t, batcher)
+}
+
+// Empty state must follow canonical safe progress even when pruning hid the
+// current candidate; buffered unsafe blocks must retain their loading position.
+func TestEspressoLoadingRecoversCanonicalCursor(t *testing.T) {
+	for _, scenario := range []string{"initially empty", "pruned empty", "same-height replacement", "buffered unsafe"} {
+		t.Run(scenario, func(t *testing.T) {
+			batcher, _, status := newEspressoLoadingTestBatcher(t)
+			_, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
+			_, block12 := newEspressoLoadingBatch(t, batcher, 12, block11.Hash())
+			batch13, block13 := newEspressoLoadingBatch(t, batcher, 13, block12.Hash())
+			batch14, block14 := newEspressoLoadingBatch(t, batcher, 14, block13.Hash())
+			status.LocalSafeL2 = eth.L2BlockRef{Number: 12, Hash: block12.Hash(), L1Origin: batch13.L1Origin()}
+			status.UnsafeL2 = eth.L2BlockRef{Number: 14, Hash: block14.Hash()}
+			streamer := &gatedLoadingStreamer{}
+			streamer.onPosition = func() { streamer.setBatch(batch13) }
+			batcher.espressoSession = &espressoSession{streamer: streamer}
+			wantTip, wantLast := common.Hash{}, block13
+			buffered := 0
+			switch scenario {
+			case "pruned empty":
+				require.NoError(t, batcher.channelMgr.AddL2Block(block12))
+				wantTip = block12.Hash()
+			case "same-height replacement":
+				_, replaced := newEspressoLoadingBatch(t, batcher, 12, common.Hash{0xff})
+				require.NoError(t, batcher.channelMgr.AddL2Block(replaced))
+				batcher.channelMgr.PruneSafeBlocks(1)
+			case "buffered unsafe":
+				require.NoError(t, batcher.channelMgr.AddL2Block(block13))
+				require.NoError(t, batcher.channelMgr.ensureChannelWithSpace(status.HeadL1.ID()))
+				require.NoError(t, batcher.channelMgr.processBlocks())
+				require.Zero(t, batcher.channelMgr.pendingBlocks())
+				streamer.batch = batch14
+				wantTip, wantLast, buffered = block13.Hash(), block14, 1
+			}
+
+			require.False(t, batcher.espressoSyncChannelManager(status, 0))
+			require.Equal(t, wantTip, batcher.channelMgr.tip)
+			require.Len(t, batcher.channelMgr.blocks, buffered)
+			if buffered == 0 {
+				require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions)
+			} else {
+				require.Empty(t, streamer.positions)
+				require.Equal(t, block13.Hash(), batcher.channelMgr.blocks[0].Hash())
+			}
+			require.Equal(t, espressoLoadAdded, batcher.espressoLoadBatch(t.Context(), status, 0))
+			require.Len(t, batcher.channelMgr.blocks, buffered+1)
+			require.Equal(t, block13.Hash(), batcher.channelMgr.blocks[0].Hash())
+			require.Equal(t, wantLast.Hash(), batcher.channelMgr.tip)
+			require.Zero(t, batcher.espressoClearEpoch)
+			requireEspressoStreamerUnlocked(t, batcher)
+		})
+	}
 }
 
 func TestEspressoLoadingLoopPublishesWhileOutOfSync(t *testing.T) {
