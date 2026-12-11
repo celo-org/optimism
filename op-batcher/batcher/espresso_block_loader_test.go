@@ -283,9 +283,10 @@ func TestEspressoSyncChannelManagerReportsOutOfSync(t *testing.T) {
 	newTestSubmitter := func(t *testing.T) *BatchSubmitter {
 		lgr := testlog.Logger(t, log.LevelDebug)
 		return &BatchSubmitter{
-			DriverSetup: DriverSetup{Log: lgr},
-			channelMgr:  NewChannelManager(lgr, metrics.NoopMetrics, ChannelConfig{}, &rollup.Config{}),
-			degradedLog: oplog.NewRepeatStateLogger(),
+			DriverSetup:     DriverSetup{Log: lgr},
+			channelMgr:      NewChannelManager(lgr, metrics.NoopMetrics, ChannelConfig{}, &rollup.Config{}),
+			degradedLog:     oplog.NewRepeatStateLogger(),
+			espressoSession: &espressoSession{streamer: &reanchorTestStreamer{}},
 		}
 	}
 

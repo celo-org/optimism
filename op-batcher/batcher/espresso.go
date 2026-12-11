@@ -590,13 +590,17 @@ func (l *BatchSubmitter) espressoSyncChannelManager(newSyncStatus *eth.SyncStatu
 	l.prevCurrentL1 = newSyncStatus.CurrentL1
 	if syncActions.clearState != nil {
 		l.channelMgr.Clear(*syncActions.clearState)
-		// LocalSafeL2, matching the base computeSyncActions derived clearState from:
-		// the channel manager and the streamer must not be reset onto different heads.
-		// Always at or past the caffeination point: startup gates on that.
-		l.espressoSession.streamer.SetBatchPosition(newSyncStatus.LocalSafeL2)
 	} else {
 		l.channelMgr.PruneSafeBlocks(syncActions.blocksToPrune)
 		l.channelMgr.PruneChannels(syncActions.channelsToPrune)
+	}
+	if l.channelMgr.blocks.Len() == 0 {
+		// Finality may prune the streamer's current slot without moving its
+		// cursor. With no unsafe blocks buffered, resume from the canonical head.
+		if l.channelMgr.tip != (common.Hash{}) && l.channelMgr.tip != newSyncStatus.LocalSafeL2.Hash {
+			l.channelMgr.Clear(newSyncStatus.LocalSafeL2.L1Origin)
+		}
+		l.espressoSession.streamer.SetBatchPosition(newSyncStatus.LocalSafeL2)
 	}
 	return false
 }
