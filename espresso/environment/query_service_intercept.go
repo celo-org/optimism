@@ -209,12 +209,13 @@ func (e *EspressoClientIntercept) Unavailable() uint64 { return e.unavailable.Lo
 // forwarded successfully, i.e. how many drops the batcher recovered from.
 func (e *EspressoClientIntercept) Recovered() uint64 { return e.recovered.Load() }
 
-// fakeSubmitTransactionCommit returns a hash for a dropped transaction. The
-// "FAKE" tag ensures it never collides with a hash the client reports for a
-// transaction that was actually submitted.
+// fakeSubmitTransactionCommit returns the hash a node would report for a
+// dropped transaction. It is the real "TX" commitment hash, so the batcher
+// accepts the submission as successful and must recover through receipt
+// verification rather than submission retries.
 func fakeSubmitTransactionCommit(tx espressoCommon.Transaction) (*espressoTaggedBase64.TaggedBase64, error) {
 	commit := tx.Commit()
-	return espressoTaggedBase64.New("FAKE", commit[:])
+	return espressoTaggedBase64.New("TX", commit[:])
 }
 
 // EspressoClientInterceptOption is a function that modifies the

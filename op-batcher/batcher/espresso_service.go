@@ -43,9 +43,10 @@ type EspressoBatcherConfig struct {
 	CaffeinationHeightL2 uint64
 
 	// Receipt verification tuning for the Espresso transaction submitter.
-	VerifyReceiptMaxBlocks     uint64
-	VerifyReceiptSafetyTimeout time.Duration
-	VerifyReceiptRetryDelay    time.Duration
+	VerifyReceiptMaxBlocks          uint64
+	VerifyReceiptSafetyTimeout      time.Duration
+	VerifyReceiptRetryDelay         time.Duration
+	VerifyReceiptHeightPollInterval time.Duration
 
 	// BatcherPublicKey/BatcherPrivateKey is the batcher's identity for the
 	// Espresso authentication path. In TEE deployments the private key is
@@ -164,6 +165,7 @@ func (bs *BatcherService) initEspresso(ctx context.Context, cfg *CLIConfig) erro
 	bs.Espresso.VerifyReceiptMaxBlocks = cfg.Espresso.VerifyReceiptMaxBlocks
 	bs.Espresso.VerifyReceiptSafetyTimeout = cfg.Espresso.VerifyReceiptSafetyTimeout
 	bs.Espresso.VerifyReceiptRetryDelay = cfg.Espresso.VerifyReceiptRetryDelay
+	bs.Espresso.VerifyReceiptHeightPollInterval = cfg.Espresso.VerifyReceiptHeightPollInterval
 
 	queryURL := cfg.Espresso.QueryServiceURL
 	// The SDK directs new callers to NewClientFromOptions; NewClient remains for compatibility.

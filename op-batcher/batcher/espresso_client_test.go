@@ -173,16 +173,17 @@ func espressoServiceTestSetup(t *testing.T, queryURL string) (*BatcherService, *
 			NetworkTimeout: 10 * time.Millisecond,
 		},
 		Espresso: espresso.CLIConfig{
-			Enabled:                    true,
-			QueryServiceURL:            queryURL,
-			L1URL:                      "http://unused.invalid",
-			LightClientAddr:            common.Address{1},
-			EspressoAttestationService: "http://unused.invalid",
-			PollInterval:               time.Second,
-			VerifyReceiptMaxBlocks:     10,
-			VerifyReceiptSafetyTimeout: time.Minute,
-			VerifyReceiptRetryDelay:    time.Second,
-			TestingBatcherPrivateKey:   key,
+			Enabled:                         true,
+			QueryServiceURL:                 queryURL,
+			L1URL:                           "http://unused.invalid",
+			LightClientAddr:                 common.Address{1},
+			EspressoAttestationService:      "http://unused.invalid",
+			PollInterval:                    time.Second,
+			VerifyReceiptMaxBlocks:          10,
+			VerifyReceiptSafetyTimeout:      time.Minute,
+			VerifyReceiptRetryDelay:         time.Second,
+			VerifyReceiptHeightPollInterval: time.Second,
+			TestingBatcherPrivateKey:        key,
 		},
 	}
 	return service, cfg
@@ -204,7 +205,7 @@ func (c *observedEspressoSubmissionClient) SubmitTransaction(ctx context.Context
 }
 
 func TestInitEspressoSubmissionTimeoutAndRecovery(t *testing.T) {
-	expectedHash, err := taggedbase64.New("TX", []byte("second job"))
+	expectedHash, err := espressoTestHash(espressoCommon.Transaction{})
 	require.NoError(t, err)
 	serverRecovered := make(chan struct{})
 	requestReceived := make(chan struct{}, 1)

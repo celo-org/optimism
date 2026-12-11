@@ -304,6 +304,7 @@ func (l *BatchSubmitter) newEspressoSession() (*espressoSession, error) {
 		WithVerifyReceiptMaxBlocks(l.Config.Espresso.VerifyReceiptMaxBlocks),
 		WithVerifyReceiptSafetyTimeout(l.Config.Espresso.VerifyReceiptSafetyTimeout),
 		WithVerifyReceiptRetryDelay(l.Config.Espresso.VerifyReceiptRetryDelay),
+		WithVerifyReceiptHeightPollInterval(l.Config.Espresso.VerifyReceiptHeightPollInterval),
 	)
 	submitter.Start()
 
