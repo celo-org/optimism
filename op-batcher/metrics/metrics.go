@@ -71,6 +71,7 @@ type Metricer interface {
 	RecordPublishGateState(state PublishGateState)
 	RecordEspressoTransactionStarted()
 	RecordEspressoTransactionFinished()
+	RecordEspressoSubmitFailure()
 
 	Document() []opmetrics.DocumentedMetric
 
@@ -118,6 +119,7 @@ type Metrics struct {
 	fallbackAuthWindowExceededTotal prometheus.Counter
 	publishGate                     prometheus.GaugeVec
 	espressoTransactionsInFlight    prometheus.Gauge
+	espressoSubmitFailuresTotal     prometheus.Counter
 
 	batcherTxEvs opmetrics.EventVec
 
@@ -273,6 +275,11 @@ func NewMetrics(procName string) *Metrics {
 			Namespace: ns,
 			Name:      "espresso_transactions_in_flight",
 			Help:      "Active Espresso transaction lifecycles, including RPC waits and retry delays.",
+		}),
+		espressoSubmitFailuresTotal: factory.NewCounter(prometheus.CounterOpts{
+			Namespace: ns,
+			Name:      "espresso_submit_failures_total",
+			Help:      "Total number of failed Espresso transaction submission attempts that will be retried.",
 		}),
 		blobUsedBytes: factory.NewHistogram(prometheus.HistogramOpts{
 			Namespace: ns,
@@ -531,6 +538,11 @@ func (m *Metrics) RecordEspressoTransactionStarted() {
 // permanent failure, or session cancellation.
 func (m *Metrics) RecordEspressoTransactionFinished() {
 	m.espressoTransactionsInFlight.Dec()
+}
+
+// RecordEspressoSubmitFailure counts one failed submission attempt that will be retried.
+func (m *Metrics) RecordEspressoSubmitFailure() {
+	m.espressoSubmitFailuresTotal.Inc()
 }
 
 // RecordPublishGateState sets the current state to 1 and the others to 0.
