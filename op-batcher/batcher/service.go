@@ -343,6 +343,14 @@ func (bs *BatcherService) initChannelConfig(cfg *CLIConfig) error {
 		BatchType:             cfg.BatchType,
 		// DaType: set below
 	}
+	if cfg.HighFeeMaxChannelDuration != 0 {
+		threshold, err := eth.GweiToWei(cfg.HighFeeThresholdGwei)
+		if err != nil {
+			return fmt.Errorf("invalid high fee threshold: %w", err)
+		}
+		cc.HighFeeMaxChannelDuration = cfg.HighFeeMaxChannelDuration
+		cc.HighFeeThreshold = threshold
+	}
 
 	if bs.UseAltDA {
 		if cfg.DataAvailabilityType == flags.CalldataType {
@@ -396,6 +404,8 @@ func (bs *BatcherService) initChannelConfig(cfg *CLIConfig) error {
 		"compression_algo", cc.CompressorConfig.CompressionAlgo,
 		"batch_type", cc.BatchType,
 		"max_channel_duration", cc.MaxChannelDuration,
+		"high_fee_max_channel_duration", cc.HighFeeMaxChannelDuration,
+		"high_fee_threshold", cc.HighFeeThreshold,
 		"channel_timeout", cc.ChannelTimeout,
 		"sub_safety_margin", cc.SubSafetyMargin)
 	if bs.UseAltDA {
