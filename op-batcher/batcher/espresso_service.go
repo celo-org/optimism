@@ -8,6 +8,7 @@ import (
 
 	espressoClient "github.com/EspressoSystems/espresso-network/sdks/go/client"
 	espressoLightClient "github.com/EspressoSystems/espresso-network/sdks/go/light-client"
+	espressoStreamers "github.com/EspressoSystems/espresso-streamers/op"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/hf/nitrite"
@@ -42,9 +43,10 @@ type EspressoBatcherConfig struct {
 	CaffeinationHeightL2 uint64
 
 	// Receipt verification tuning for the Espresso transaction submitter.
-	VerifyReceiptMaxBlocks     uint64
-	VerifyReceiptSafetyTimeout time.Duration
-	VerifyReceiptRetryDelay    time.Duration
+	VerifyReceiptMaxBlocks          uint64
+	VerifyReceiptSafetyTimeout      time.Duration
+	VerifyReceiptRetryDelay         time.Duration
+	VerifyReceiptHeightPollInterval time.Duration
 
 	// BatcherPublicKey/BatcherPrivateKey is the batcher's identity for the
 	// Espresso authentication path. In TEE deployments the private key is
@@ -53,6 +55,20 @@ type EspressoBatcherConfig struct {
 	// configured TestingBatcherPrivateKey overrides them in initEspresso.
 	BatcherPublicKey  *ecdsa.PublicKey
 	BatcherPrivateKey *ecdsa.PrivateKey
+}
+
+// EspressoStreamer returns the Espresso batch streamer driven by this batcher, or
+// nil when the batcher is not running or --espresso.enabled is false. The
+// streamer is recreated on every start, so callers must not cache it across
+// restarts.
+func (bs *BatcherService) EspressoStreamer() *espressoStreamers.Streamer {
+	bs.driver.mutex.Lock()
+	defer bs.driver.mutex.Unlock()
+	if bs.driver.espressoSession == nil {
+		return nil
+	}
+	streamer, _ := bs.driver.espressoSession.streamer.(*espressoStreamers.Streamer)
+	return streamer
 }
 
 // initChainSigner builds the ChainSigner that signs the Espresso transaction
@@ -149,6 +165,7 @@ func (bs *BatcherService) initEspresso(ctx context.Context, cfg *CLIConfig) erro
 	bs.Espresso.VerifyReceiptMaxBlocks = cfg.Espresso.VerifyReceiptMaxBlocks
 	bs.Espresso.VerifyReceiptSafetyTimeout = cfg.Espresso.VerifyReceiptSafetyTimeout
 	bs.Espresso.VerifyReceiptRetryDelay = cfg.Espresso.VerifyReceiptRetryDelay
+	bs.Espresso.VerifyReceiptHeightPollInterval = cfg.Espresso.VerifyReceiptHeightPollInterval
 
 	queryURL := cfg.Espresso.QueryServiceURL
 	// The SDK directs new callers to NewClientFromOptions; NewClient remains for compatibility.

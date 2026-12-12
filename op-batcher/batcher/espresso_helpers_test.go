@@ -253,7 +253,8 @@ func (c *FakeSubmissionSucceedingEspressoClient) SubmitTransaction(ctx context.C
 		return nil, ErrNotInitialized
 	}
 
-	hash, err := tagged_base64.New("TX", tx.Payload)
+	commitment := tx.Commit()
+	hash, err := tagged_base64.New("TX", commitment[:])
 	if err != nil {
 		return nil, err
 	}
