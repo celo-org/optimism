@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	sdkclient "github.com/EspressoSystems/espresso-network/sdks/go/client"
@@ -561,25 +562,51 @@ func TestEspressoVerificationWindowsWhileWaitingForSlot(t *testing.T) {
 	}
 }
 
+// Production height polling adopts a delayed first height and drives successive
+// resubmission windows without changing the transaction's commitment.
 func TestEspressoVerificationAdoptsHeightAndRestartsWindow(t *testing.T) {
-	v := newVerificationTest(t, WithVerifyReceiptSafetyTimeout(time.Hour))
-	first := receiveTestValue(t, v.requests)
-	first.reply <- sdkclient.ErrEphemeral // The tracker has not produced a height yet.
-	v.retry(t, 100*time.Millisecond, 100, 1).reply <- sdkclient.ErrEphemeral
-	v.retry(t, 100*time.Millisecond, 104, 1).reply <- sdkclient.ErrEphemeral
-	v.retry(t, 100*time.Millisecond, 105, 1).reply <- sdkclient.ErrEphemeral
-	second := receiveTestValue(t, v.requests)
-	require.EqualValues(t, 2, v.submissions.Load())
-	require.Equal(t, first.hash.String(), second.hash.String(), "resubmitting keeps the transaction's commitment")
-	second.reply <- sdkclient.ErrEphemeral
-	// The next round starts at 105, rather than retaining the previous window.
-	v.retry(t, 100*time.Millisecond, 108, 2).reply <- sdkclient.ErrEphemeral
-	v.retry(t, 100*time.Millisecond, 109, 2).reply <- sdkclient.ErrEphemeral
-	v.retry(t, 100*time.Millisecond, 110, 2).reply <- sdkclient.ErrEphemeral
-	third := receiveTestValue(t, v.requests)
-	require.EqualValues(t, 3, v.submissions.Load())
-	third.reply <- nil
-	waitEspressoGroup(t, v.submitter)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		v := newVerificationTest(t, WithContext(ctx), WithVerifyReceiptSafetyTimeout(time.Hour),
+			WithVerifyReceiptRetryDelay(100*time.Millisecond), WithVerifyReceiptHeightPollInterval(time.Second))
+		var reportedHeight atomic.Uint64
+		v.submitter.espresso.(*controlledEspressoClient).height = func(context.Context) (uint64, error) {
+			return reportedHeight.Load(), nil
+		}
+		v.submitter.Start()
+		first := receiveTestValue(t, v.requests)
+		synctest.Wait()
+		require.Zero(t, v.submitter.latestBlockHeight.Load())
+		retry := func(height uint64, submissions int64) receiptRequest {
+			reportedHeight.Store(height)
+			require.Equal(t, 100*time.Millisecond, receiveTestValue(t, v.clock.sleeps))
+			v.clock.AdvanceTime(time.Second)
+			request := receiveTestValue(t, v.requests)
+			synctest.Wait() // The tracker must publish before the receipt is released.
+			require.Equal(t, height, v.submitter.latestBlockHeight.Load())
+			require.Equal(t, submissions, v.submissions.Load())
+			return request
+		}
+
+		first.reply <- sdkclient.ErrEphemeral // No usable height has been reported yet.
+		retry(100, 1).reply <- sdkclient.ErrEphemeral
+		retry(104, 1).reply <- sdkclient.ErrEphemeral
+		retry(105, 1).reply <- sdkclient.ErrEphemeral
+		second := receiveTestValue(t, v.requests)
+		require.EqualValues(t, 2, v.submissions.Load())
+		require.Equal(t, first.hash.String(), second.hash.String(), "resubmitting keeps the transaction's commitment")
+		second.reply <- sdkclient.ErrEphemeral
+		// The next round starts at 105, rather than retaining the previous window.
+		retry(108, 2).reply <- sdkclient.ErrEphemeral
+		retry(109, 2).reply <- sdkclient.ErrEphemeral
+		retry(110, 2).reply <- sdkclient.ErrEphemeral
+		third := receiveTestValue(t, v.requests)
+		require.EqualValues(t, 3, v.submissions.Load())
+		require.Equal(t, first.hash.String(), third.hash.String(), "resubmitting keeps the transaction's commitment")
+		third.reply <- nil
+		waitEspressoGroup(t, v.submitter)
+	})
 }
 
 func TestEspressoVerificationRestartsSafetyTimeout(t *testing.T) {
