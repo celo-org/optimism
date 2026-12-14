@@ -646,14 +646,15 @@ func (l *BatchSubmitter) espressoLoadBatch(ctx context.Context, status *eth.Sync
 		return espressoLoadStop
 	}
 
-	// ToBlock must not fail transiently. Advancing past a malformed batch
-	// would promote a block the channel manager never received to the tip,
-	// stalling later batches, so reset instead of skipping it.
+	// Conversion failures may reflect incompatible configuration or software.
+	// Retain the candidate and earlier accepted work; a reset cannot repair it.
 	block, err := batch.ToBlock(l.RollupConfig)
 	if err != nil {
-		l.Log.Error("failed to convert singular batch to block", "err", err)
-		return espressoLoadReset
+		l.degradedLog.Warn(l.Log, "espressoConversionErr", "Espresso batch conversion failed; retaining candidate and buffered work",
+			"block", batch.Number(), "err", err)
+		return espressoLoadStop
 	}
+	l.degradedLog.Clear(l.Log, "espressoConversionErr", "Espresso batch conversion recovered")
 
 	l.Log.Info("Received block from Espresso",
 		"blockNr", block.NumberU64(), "blockHash", block.Hash(), "parentHash", block.ParentHash())

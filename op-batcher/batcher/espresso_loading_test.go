@@ -11,15 +11,19 @@ import (
 	"math/big"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/EspressoSystems/espresso-streamers/op/derivation"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/log"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethereum-optimism/optimism/op-service/eth"
+	"github.com/ethereum-optimism/optimism/op-service/testlog"
 )
 
 // loadingTestStreamer leaves the current batch in place until it is advanced.
@@ -186,20 +190,18 @@ func requireEspressoStreamerUnlocked(t *testing.T, batcher *BatchSubmitter) {
 	batcher.espressoStreamerMutex.Unlock()
 }
 
+// Fake time prevents another poll before publication is observed and stopped.
 func runEspressoLoadingUntilPublish(t *testing.T, batcher *BatchSubmitter) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	var wg sync.WaitGroup
-	wg.Add(1)
-	published := make(chan pubInfo, 1)
-	go batcher.espressoBatchLoadingLoop(ctx, &wg, published, make(chan int64, 1))
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	t.Cleanup(func() { cancel(); receiveTestValue(t, done) })
-
-	receiveTestValue(t, published)
-	cancel()
-	receiveTestValue(t, done)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		defer func() { cancel(); wg.Wait() }()
+		wg.Add(1)
+		published := make(chan pubInfo, 1)
+		go batcher.espressoBatchLoadingLoop(ctx, &wg, published, make(chan int64, 1))
+		receiveTestValue(t, published)
+	})
 }
 
 // stalledPeekStreamer waits for the caller to cancel or time out each Peek.
@@ -394,19 +396,24 @@ func TestEspressoLoadBatchStopsWithoutAdvancing(t *testing.T) {
 	}
 }
 
-func TestEspressoLoadingLoopClearsRejectedBatches(t *testing.T) {
-	for _, scenario := range []string{"malformed batch", "channel manager reorg"} {
+// Conversion failure preserves an encoded prefix and still signals publication;
+// a channel-manager reorg continues to clear and re-anchor the state.
+func TestEspressoLoadingLoopHandlesRejectedBatches(t *testing.T) {
+	for _, scenario := range []string{"conversion failure", "channel manager reorg"} {
 		t.Run(scenario, func(t *testing.T) {
 			batcher, streamer, status := newEspressoLoadingTest(t)
 			_, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
 			require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block11)))
+			require.NoError(t, batcher.channelMgr.ensureChannelWithSpace(status.HeadL1.ID()))
+			require.NoError(t, batcher.channelMgr.processBlocks())
+			channel := batcher.channelMgr.currentChannel
 			parent := block11.Hash()
 			if scenario == "channel manager reorg" {
 				parent = common.Hash{0xff}
 			}
 			batch12, _ := newEspressoLoadingBatch(t, batcher, 12, parent)
-			if scenario == "malformed batch" {
-				batch12.L1InfoDeposit = nil
+			if scenario == "conversion failure" {
+				batch12.L1InfoDeposit = types.NewTx(&types.DepositTx{Data: []byte{0x01}})
 			}
 			streamer.batches = []*derivation.EspressoBatch{batch12}
 
@@ -414,6 +421,14 @@ func TestEspressoLoadingLoopClearsRejectedBatches(t *testing.T) {
 
 			requireEspressoStreamerUnlocked(t, batcher)
 			require.Zero(t, streamer.advanceCalls, "a rejected block must not advance the cursor")
+			if scenario == "conversion failure" {
+				require.Empty(t, streamer.positions)
+				require.Zero(t, batcher.espressoClearEpoch)
+				require.Len(t, batcher.channelMgr.blocks, 1)
+				require.Equal(t, block11.Hash(), batcher.channelMgr.tip)
+				require.Same(t, channel, batcher.channelMgr.currentChannel)
+				return
+			}
 			require.Equal(t, []eth.L2BlockRef{status.LocalSafeL2}, streamer.positions,
 				"the loading loop must execute the requested clear")
 			require.EqualValues(t, 1, batcher.espressoClearEpoch)
@@ -423,8 +438,10 @@ func TestEspressoLoadingLoopClearsRejectedBatches(t *testing.T) {
 	}
 }
 
-func TestEspressoLoadBatchResetReleasesStreamer(t *testing.T) {
-	for _, scenario := range []string{"malformed batch", "channel manager reorg"} {
+// Ambiguous conversion failures retry without mutation or repeated warnings;
+// a continuity error still asks the caller to reset after releasing the lock.
+func TestEspressoLoadBatchFailureReleasesStreamer(t *testing.T) {
+	for _, scenario := range []string{"malformed L1 info", "fork configuration", "unsupported transaction", "channel manager reorg"} {
 		t.Run(scenario, func(t *testing.T) {
 			batcher, streamer, status := newEspressoLoadingTest(t)
 			_, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
@@ -434,16 +451,43 @@ func TestEspressoLoadBatchResetReleasesStreamer(t *testing.T) {
 				parent = common.Hash{0xff}
 			}
 			batch12, _ := newEspressoLoadingBatch(t, batcher, 12, parent)
-			if scenario == "malformed batch" {
-				batch12.L1InfoDeposit = nil
+			switch scenario {
+			case "malformed L1 info":
+				batch12.L1InfoDeposit = types.NewTx(&types.DepositTx{Data: []byte{0x01}})
+			case "fork configuration":
+				batch12.BatchHeader.Time, batch12.Batch.Timestamp = 2, 2
+				_, err := batch12.ToBlock(batcher.RollupConfig)
+				require.NoError(t, err)
+				cfg := *batcher.RollupConfig
+				cfg.EcotoneTime = new(uint64)
+				batcher.RollupConfig = &cfg
+			case "unsupported transaction":
+				batch12.Batch.Transactions = []hexutil.Bytes{{0x7f, 0xc0}}
 			}
 			streamer.batches = []*derivation.EspressoBatch{batch12}
+			logger, logs := testlog.CaptureLogger(t, log.LevelWarn)
+			batcher.Log = logger
 
-			require.Equal(t, espressoLoadReset, batcher.espressoLoadBatch(t.Context(), status, 0))
+			want := espressoLoadReset
+			if scenario != "channel manager reorg" {
+				_, err := batch12.ToBlock(batcher.RollupConfig)
+				require.Error(t, err)
+				if scenario == "unsupported transaction" {
+					require.ErrorIs(t, err, types.ErrTxTypeNotSupported)
+				}
+				want = espressoLoadStop
+			}
+			for range 2 {
+				require.Equal(t, want, batcher.espressoLoadBatch(t.Context(), status, 0))
+			}
+			if want == espressoLoadStop {
+				require.Len(t, logs.FindLogs(testlog.NewMessageContainsFilter("retaining candidate and buffered work")), 1)
+			}
 			requireEspressoStreamerUnlocked(t, batcher)
 			require.Zero(t, streamer.advanceCalls, "a rejected block must not advance the cursor")
 			require.Empty(t, streamer.positions)
-			require.Len(t, batcher.channelMgr.blocks, 1, "the caller must perform the clear after the helper unlocks")
+			require.Zero(t, batcher.espressoClearEpoch)
+			require.Len(t, batcher.channelMgr.blocks, 1, "the helper must retain previously accepted work")
 			require.Equal(t, block11.Hash(), batcher.channelMgr.tip)
 		})
 	}
