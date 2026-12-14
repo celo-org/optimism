@@ -9,13 +9,13 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	espressoClient "github.com/EspressoSystems/espresso-network/sdks/go/client"
-	taggedbase64 "github.com/EspressoSystems/espresso-network/sdks/go/tagged-base64"
 	espressoCommon "github.com/EspressoSystems/espresso-network/sdks/go/types/common"
 	espressoStreamers "github.com/EspressoSystems/espresso-streamers/op"
 	"github.com/ethereum-optimism/optimism/op-batcher/metrics"
@@ -562,14 +562,20 @@ func TestEnqueueBlocksResumesAfterFetchFailure(t *testing.T) {
 	batcher.Espresso.ChainSigner = factory(batcher.RollupConfig.L2ChainID, address)
 
 	var submissions atomic.Int64
+	var submitted sync.Map // hash string -> espressoCommon.Transaction
 	submitter, _ := newControlledSubmitter(t, &controlledEspressoClient{
 		submit: func(_ context.Context, tx espressoCommon.Transaction) (*espressoCommon.TaggedBase64, error) {
+			hash, err := espressoTestHash(tx)
+			if err != nil {
+				return nil, err
+			}
+			submitted.Store(hash.String(), tx)
 			submissions.Add(1)
-			commitment := tx.Commit()
-			return taggedbase64.New("TX", commitment[:])
+			return hash, nil
 		},
-		receipt: func(context.Context, *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
-			return espressoCommon.TransactionQueryData{}, nil
+		receipt: func(_ context.Context, hash *espressoCommon.TaggedBase64) (espressoCommon.TransactionQueryData, error) {
+			tx, _ := submitted.Load(hash.String())
+			return espressoCommon.TransactionQueryData{Transaction: tx.(espressoCommon.Transaction), Hash: hash}, nil
 		},
 	})
 	streamer := &reanchorTestStreamer{}
