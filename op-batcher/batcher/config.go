@@ -21,9 +21,10 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/txmgr"
 )
 
-// Current max blobs const, irrespective of active fork, is that of the Prague
-// blob config.
-var maxBlobsPerBlock = params.DefaultPragueBlobConfig.Max
+// maxBlobsPerTx is the most blobs one transaction may carry. Since Fusaka (EIP-7594)
+// the L1 txpool refuses blob txs with more blobs than this, whatever the per-block
+// maximum of the active blob schedule.
+var maxBlobsPerTx = params.BlobTxMaxBlobs
 
 // Reserve the Amsterdam transaction base before applying EIP-7976's calldata floor
 // so batch submissions stay within EIP-7825's transaction gas limit cap. This size
@@ -205,11 +206,10 @@ func (c *CLIConfig) Check() error {
 	if !flags.ValidDataAvailabilityType(c.DataAvailabilityType) {
 		return fmt.Errorf("unknown data availability type: %q", c.DataAvailabilityType)
 	}
-	// Most chains' L1s still have only Cancun active, but we don't want to
-	// overcomplicate this check with a dynamic L1 query, so we just use maxBlobsPerBlock.
-	// We want to check for both, blobs and auto da-type.
-	if c.DataAvailabilityType != flags.CalldataType && c.TargetNumFrames > maxBlobsPerBlock {
-		return fmt.Errorf("too many frames for blob transactions, max %d", maxBlobsPerBlock)
+	// Each frame of a blob tx is one blob. We want to check for both, blobs and auto
+	// da-type.
+	if c.DataAvailabilityType != flags.CalldataType && c.TargetNumFrames > maxBlobsPerTx {
+		return fmt.Errorf("too many frames for blob transactions, max %d", maxBlobsPerTx)
 	}
 
 	if err := c.ThrottleConfig.Check(); err != nil {
