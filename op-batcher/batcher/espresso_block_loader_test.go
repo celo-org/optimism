@@ -211,8 +211,8 @@ func TestNextBlockRangeReconcilesQueuedBlocks(t *testing.T) {
 	}
 }
 
-// A fetched block with the wrong parent must clear the queued fork and channel
-// manager, invalidate stale snapshots, and re-anchor without submitting the block.
+// A wrong-parent block must clear queue-local history and request consumer
+// recovery without submitting it; only the loading owner clears and re-anchors.
 func TestEnqueueBlocksReorgClearsState(t *testing.T) {
 	batcher, endpoints := setup(t, nil)
 	batcher.Config.NetworkTimeout = time.Second
@@ -256,13 +256,18 @@ func TestEnqueueBlocksReorgClearsState(t *testing.T) {
 		LocalSafeL2: safe,
 	}, nil)
 
-	loader.EnqueueBlocks(t.Context(), inclusiveBlockRange{102, 102})
+	loader.EnqueueBlocks(t.Context(), inclusiveBlockRange{102, 102}, initialEpoch)
 	// Join any incorrectly admitted job before checking the submission count.
 	waitEspressoGroup(t, submitter)
 
 	require.Empty(t, loader.queuedBlocks, "the reorg must discard the queued fork")
 	require.Nil(t, loader.prevSyncStatus, "the reorg must discard the old sync-status baseline")
-	require.Empty(t, batcher.channelMgr.blocks, "the loader reset must clear the channel manager synchronously")
+	require.True(t, batcher.espressoResetPending)
+	require.Len(t, batcher.channelMgr.blocks, 1, "queueing must not clear consumer state")
+	require.Equal(t, initialEpoch, batcher.espressoClearEpoch)
+	require.Empty(t, streamer.positions)
+	require.True(t, batcher.espressoResetIfPending(t.Context()))
+	require.Empty(t, batcher.channelMgr.blocks)
 	require.Zero(t, batcher.channelMgr.tip)
 	require.Equal(t, safe.L1Origin, batcher.channelMgr.l1OriginLastSubmittedChannel)
 	require.Equal(t, initialEpoch+1, batcher.espressoClearEpoch, "the reset must invalidate stale loading snapshots")
@@ -407,6 +412,8 @@ func TestEspressoReanchorTarget(t *testing.T) {
 	})
 }
 
+// A clear must derive its channel origin and cursor from the same sync snapshot,
+// including session-free startup and the genesis-origin fallback.
 func TestEspressoClearStateUsesOneSyncSnapshot(t *testing.T) {
 	origin := eth.BlockID{Number: 7, Hash: common.Hash{7}}
 	localSafe := eth.L2BlockRef{Number: 10, Hash: common.Hash{10}, L1Origin: origin}
@@ -522,8 +529,8 @@ func TestEspressoClearStateRetriesWithoutPartialReset(t *testing.T) {
 	}
 }
 
-// Cancelling a reset during its RPC or retry wait must release reset ownership,
-// stop retries, and invalidate stale snapshots without inventing a re-anchor target.
+// Cancelling a reset during its RPC or retry wait must release exclusion and
+// invalidate stale snapshots without inventing a re-anchor target.
 func TestEspressoClearStateCancellationReleasesStreamer(t *testing.T) {
 	for _, phase := range []string{"during RPC", "between retries"} {
 		t.Run(phase, func(t *testing.T) {
@@ -560,8 +567,6 @@ func TestEspressoClearStateCancellationReleasesStreamer(t *testing.T) {
 				require.Empty(t, streamer.positions, "cancellation must not invent a re-anchor target")
 				require.Empty(t, requests, "cancellation must stop retries")
 				requireEspressoStreamerUnlocked(t, batcher)
-				require.True(t, batcher.espressoResetMutex.TryLock(), "cancellation must release reset ownership")
-				batcher.espressoResetMutex.Unlock()
 			})
 		})
 	}

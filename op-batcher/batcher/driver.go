@@ -158,15 +158,12 @@ type BatchSubmitter struct {
 	// espressoSession is the current run's Espresso session; nil when not running.
 	espressoSession *espressoSession
 
-	// espressoResetMutex serializes whole clears, including RPCs and retries.
-	// Lock order: reset -> streamer -> channelMgr.
-	espressoResetMutex sync.Mutex
 	// espressoStreamerMutex guards the streamer's position, espressoClearEpoch,
 	// and espressoResetPending. It covers each Peek -> AddL2Block -> AdvancePosition
 	// and each clear + re-anchor, but is released during reset RPCs and retry waits.
 	espressoStreamerMutex sync.Mutex
-	espressoClearEpoch    uint64 // bumped by every clearState; invalidates stale loading snapshots
-	espressoResetPending  bool   // pauses loading, reconciliation, and publication while a clear fetches its target
+	espressoClearEpoch    uint64 // bumped by clearState; invalidates snapshots in both loops
+	espressoResetPending  bool   // pauses queueing, loading and publication until reset completion
 
 	// batchAuth is the binding to the BatchAuthenticator contract, shared by
 	// registerBatcher, resolveTEEVerifierAddress, the checkBatcherActive gate
@@ -911,24 +908,21 @@ func (l *BatchSubmitter) publishStateToL1(ctx context.Context, queue *txmgr.Queu
 	}
 }
 
-// clearState clears the state of the channel manager
+// clearState is called by loading, the runtime Espresso consumer-reset owner,
+// or directly during startup and non-Espresso operation. The pending marker
+// pauses queueing and publication while reset RPCs run without the streamer lock.
 func (l *BatchSubmitter) clearState(ctx context.Context) {
-	l.espressoResetMutex.Lock()
-	defer l.espressoResetMutex.Unlock()
-	l.clearStateWithResetLock(ctx)
-}
-
-// clearStateWithResetLock requires espressoResetMutex, which serializes reset
-// callers only. Loading, reconciliation, and publication use espressoStreamerMutex,
-// released during target RPCs and retry waits, so they need the pending marker to
-// pause. Any in-flight batch finishes before pending state is set.
-func (l *BatchSubmitter) clearStateWithResetLock(ctx context.Context) {
 	l.espressoStreamerMutex.Lock()
 	l.espressoResetPending = true
 	l.espressoStreamerMutex.Unlock()
 
 	l.Log.Info("Clearing state")
 	defer l.Log.Info("State cleared")
+
+	if ctx.Err() != nil {
+		l.finishClearState(eth.BlockID{}, nil)
+		return
+	}
 
 	clearStateWithL1Origin := func() bool {
 		// Fetch the re-anchor target before mutating anything so the clear and
@@ -980,8 +974,8 @@ func (l *BatchSubmitter) clearStateWithResetLock(ctx context.Context) {
 	}
 }
 
-// finishClearState requires espressoResetMutex. Commit the clear, optional
-// re-anchor, epoch update, and release of pending exclusion together.
+// finishClearState completes the sole reset owner's clear, optional re-anchor,
+// epoch update, and release of pending exclusion together.
 func (l *BatchSubmitter) finishClearState(l1Origin eth.BlockID, reanchorTarget *eth.L2BlockRef) {
 	l.espressoStreamerMutex.Lock()
 	defer l.espressoStreamerMutex.Unlock()
