@@ -106,9 +106,7 @@ func (l *BatchSubmitter) submitAuthenticatedBatch(transactionReference txRef, ve
 	)
 
 	if len(candidate.Blobs) > 0 {
-		// SendPair doesn't support blobs. Unreachable while calldata-only DA is
-		// enforced: checkEspressoDataAvailability refuses to start a blob- or
-		// auto-configured batcher on a chain with EspressoTime set.
+		// SendPair doesn't support blobs.
 		l.sendAuthSerialized(transactionReference, authReference, verifyCandidate, candidate, queue, receiptsCh)
 		return
 	}
@@ -133,8 +131,6 @@ func (l *BatchSubmitter) submitAuthenticatedBatch(transactionReference txRef, ve
 // sendAuthSerialized submits an auth+batch pair serially: the auth tx is sent
 // and confirmed first, then the batch tx. It runs on the publishing-loop goroutine and
 // blocks it for the pair's full confirmation cycle, so consecutive pairs never overlap.
-// Its only caller is the blob branch of submitAuthenticatedBatch, so it cannot run while
-// calldata-only DA is enforced.
 func (l *BatchSubmitter) sendAuthSerialized(transactionReference, authReference txRef, verifyCandidate txmgr.TxCandidate, candidate *txmgr.TxCandidate, queue TxSender[txRef], receiptsCh chan txmgr.TxReceipt[txRef]) {
 	authReceiptCh := make(chan txmgr.TxReceipt[txRef], 1)
 	queue.Send(authReference, verifyCandidate, authReceiptCh)
