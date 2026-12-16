@@ -26,39 +26,50 @@ import (
 var errSendFailed = errors.New("send failed")
 
 // recordedSend captures a single queued transaction, whether it arrived via
-// Send or as a leg of SendPair.
+// Send or as a leg of SendPair or SendSerialPair.
 type recordedSend struct {
-	candidate txmgr.TxCandidate
-	receiptCh chan txmgr.TxReceipt[txRef]
-	viaPair   bool
+	candidate     txmgr.TxCandidate
+	receiptCh     chan txmgr.TxReceipt[txRef]
+	viaPair       bool
+	viaSerialPair bool
 }
 
-// fakeTxSender records queued transactions in order and immediately delivers a
-// canned response (by index) on the receipt channel, mimicking the txmgr Queue,
-// which forwards exactly one receipt per queued transaction. SendPair records
-// its two legs as two consecutive sends consuming two consecutive responses.
+// fakeTxSender records the transactions handed to it in order and immediately
+// delivers a canned response (by index) on the receipt channel, mimicking the
+// txmgr Queue, which forwards exactly one receipt per queued transaction.
+// SendPair and SendSerialPair record their two legs as two consecutive sends
+// consuming two consecutive canned responses. Whether a leg reaches L1 is the tx
+// manager's concern, tested in txmgr; a test models a leg the tx manager held
+// back with an ErrPairLegCancelled response.
 type fakeTxSender struct {
-	sends     []recordedSend
-	pairCalls int
-	responses []txmgr.TxReceipt[txRef]
+	sends           []recordedSend
+	pairCalls       int
+	serialPairCalls int
+	responses       []txmgr.TxReceipt[txRef]
 }
 
-func (f *fakeTxSender) deliver(id txRef, candidate txmgr.TxCandidate, receiptCh chan txmgr.TxReceipt[txRef], viaPair bool) {
+func (f *fakeTxSender) deliver(id txRef, candidate txmgr.TxCandidate, receiptCh chan txmgr.TxReceipt[txRef], viaPair, viaSerialPair bool) {
 	idx := len(f.sends)
-	f.sends = append(f.sends, recordedSend{candidate: candidate, receiptCh: receiptCh, viaPair: viaPair})
+	f.sends = append(f.sends, recordedSend{candidate: candidate, receiptCh: receiptCh, viaPair: viaPair, viaSerialPair: viaSerialPair})
 	resp := f.responses[idx]
 	resp.ID = id
 	receiptCh <- resp
 }
 
 func (f *fakeTxSender) Send(id txRef, candidate txmgr.TxCandidate, receiptCh chan txmgr.TxReceipt[txRef]) {
-	f.deliver(id, candidate, receiptCh, false)
+	f.deliver(id, candidate, receiptCh, false, false)
 }
 
 func (f *fakeTxSender) SendPair(firstID txRef, first txmgr.TxCandidate, firstCh chan txmgr.TxReceipt[txRef], secondID txRef, second txmgr.TxCandidate, secondCh chan txmgr.TxReceipt[txRef]) {
 	f.pairCalls++
-	f.deliver(firstID, first, firstCh, true)
-	f.deliver(secondID, second, secondCh, true)
+	f.deliver(firstID, first, firstCh, true, false)
+	f.deliver(secondID, second, secondCh, true, false)
+}
+
+func (f *fakeTxSender) SendSerialPair(firstID txRef, first txmgr.TxCandidate, firstCh chan txmgr.TxReceipt[txRef], secondID txRef, second txmgr.TxCandidate, secondCh chan txmgr.TxReceipt[txRef]) {
+	f.serialPairCalls++
+	f.deliver(firstID, first, firstCh, false, true)
+	f.deliver(secondID, second, secondCh, false, true)
 }
 
 // fallbackAuthMetricsSpy counts the auth failure metrics so tests can assert the
@@ -270,9 +281,10 @@ func TestSubmitAuthenticatedBatch_WindowBoundaryAccepted(t *testing.T) {
 	require.Equal(t, txdata.ID().String(), got.ID.id.String())
 }
 
-// TestAuth_BlobSerialized verifies a blob batch takes the serialized path: the auth tx is sent
-// alone (not as a pair) and the blob batch tx is only sent after the auth tx confirms, because
-// geth's cross-pool account reservation cannot hold a calldata auth tx and a blob batch tx at once.
+// TestAuth_BlobSerialized verifies a blob batch takes the serialized path: the auth and blob batch
+// txs go to the queue as one serial pair, so both are built before either is broadcast and the
+// blob batch tx is broadcast only after the auth tx confirms, because geth's cross-pool account
+// reservation cannot hold a calldata auth tx and a blob batch tx at once.
 func TestAuth_BlobSerialized(t *testing.T) {
 	l := newAuthSubmitter(t)
 	txdata := testAuthTxData()
@@ -292,19 +304,21 @@ func TestAuth_BlobSerialized(t *testing.T) {
 
 	require.Len(t, queue.sends, 2)
 	require.Equal(t, 0, queue.pairCalls, "blob pair must not be pipelined")
-	require.False(t, queue.sends[0].viaPair)
-	require.False(t, queue.sends[1].viaPair)
+	require.Equal(t, 1, queue.serialPairCalls, "auth and blob batch must be built before either is broadcast")
+	require.True(t, queue.sends[0].viaSerialPair)
+	require.True(t, queue.sends[1].viaSerialPair)
 	require.Equal(t, testAuthAddr, *queue.sends[0].candidate.To)
+	require.Len(t, queue.sends[1].candidate.Blobs, 1)
 
 	got := <-receiptsCh
 	require.NoError(t, got.Err)
 	require.Equal(t, txdata.ID().String(), got.ID.id.String())
 }
 
-// TestAuth_BlobAuthFailureGatesBatch verifies the serialized blob path never sends the batch tx
-// when the auth tx fails: the batch would be crafted at the next nonce while the failed auth send
-// resets the txmgr nonce, leaving a nonce gap (and an unauthenticated blob batch) behind.
-func TestAuth_BlobAuthFailureGatesBatch(t *testing.T) {
+// TestAuth_BlobAuthFailureRetried verifies that an auth-leg failure of a serial blob pair produces
+// an error receipt keyed to the batch txData so the frames are re-queued. The tx manager never
+// broadcasts the blob batch tx after a failed auth tx and answers its leg with ErrPairLegCancelled.
+func TestAuth_BlobAuthFailureRetried(t *testing.T) {
 	l := newAuthSubmitter(t)
 	txdata := testAuthTxData()
 	txdata.daType = DaTypeBlob
@@ -312,7 +326,8 @@ func TestAuth_BlobAuthFailureGatesBatch(t *testing.T) {
 
 	queue := &fakeTxSender{
 		responses: []txmgr.TxReceipt[txRef]{
-			{Err: errSendFailed}, // auth fails. No batch response, it must never be sent
+			{Err: errSendFailed},             // auth leg fails
+			{Err: txmgr.ErrPairLegCancelled}, // batch leg held back by the pair
 		},
 	}
 	receiptsCh := make(chan txmgr.TxReceipt[txRef], 1)
@@ -323,13 +338,13 @@ func TestAuth_BlobAuthFailureGatesBatch(t *testing.T) {
 	got := <-receiptsCh
 	require.Error(t, got.Err)
 	require.Equal(t, txdata.ID().String(), got.ID.id.String())
-	require.Len(t, queue.sends, 1)
+	require.Equal(t, 1, queue.serialPairCalls)
 }
 
-// TestAuth_BlobAuthRevertGatesBatch is the revert variant: a mined but reverted auth emits no
-// BatchInfoAuthenticated event, so the blob batch would be unverifiable and must not be submitted
-// at all.
-func TestAuth_BlobAuthRevertGatesBatch(t *testing.T) {
+// TestAuth_BlobAuthRevertRetried is the revert variant: a mined but reverted auth emits no
+// BatchInfoAuthenticated event, so the pair fails and the frames are re-queued rather than
+// confirmed.
+func TestAuth_BlobAuthRevertRetried(t *testing.T) {
 	l := newAuthSubmitter(t)
 	txdata := testAuthTxData()
 	txdata.daType = DaTypeBlob
@@ -338,6 +353,7 @@ func TestAuth_BlobAuthRevertGatesBatch(t *testing.T) {
 	queue := &fakeTxSender{
 		responses: []txmgr.TxReceipt[txRef]{
 			{Receipt: revertedReceiptWithBlock(100)}, // auth mined but reverted
+			{Err: txmgr.ErrPairLegCancelled},         // batch leg held back by the pair
 		},
 	}
 	receiptsCh := make(chan txmgr.TxReceipt[txRef], 1)
@@ -348,7 +364,7 @@ func TestAuth_BlobAuthRevertGatesBatch(t *testing.T) {
 	got := <-receiptsCh
 	require.Error(t, got.Err)
 	require.Equal(t, txdata.ID().String(), got.ID.id.String())
-	require.Len(t, queue.sends, 1)
+	require.Equal(t, 1, queue.serialPairCalls)
 }
 
 // TestAuth_AuthFailureTxRefType verifies that an auth-tx failure is reported under a
@@ -364,7 +380,8 @@ func TestAuth_AuthFailureTxRefType(t *testing.T) {
 
 	queue := &fakeTxSender{
 		responses: []txmgr.TxReceipt[txRef]{
-			{Err: errSendFailed}, // auth fails. No batch response, it must never be sent
+			{Err: errSendFailed},             // auth leg fails
+			{Err: txmgr.ErrPairLegCancelled}, // batch leg held back by the pair
 		},
 	}
 	receiptsCh := make(chan txmgr.TxReceipt[txRef], 1)
@@ -375,7 +392,6 @@ func TestAuth_AuthFailureTxRefType(t *testing.T) {
 	got := <-receiptsCh
 	require.Error(t, got.Err)
 	require.Equal(t, txdata.ID().String(), got.ID.id.String())
-	require.Len(t, queue.sends, 1)
 	require.False(t, got.ID.isBlob)
 	require.Equal(t, DaTypeCalldata, got.ID.daType)
 }
