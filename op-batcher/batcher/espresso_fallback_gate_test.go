@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-node/rollup"
 	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
+	"github.com/ethereum-optimism/optimism/op-service/txmgr"
 )
 
 // mockFixedTimeL1Client is an L1Client whose tip header carries a fixed
@@ -113,4 +114,65 @@ func TestIsFallbackAuthRequired_ForkBoundary(t *testing.T) {
 			require.Equal(t, test.want, got)
 		})
 	}
+}
+
+// TestDispatchAuthenticatedSendTx_CancelBypassesAuth: once fallback auth is required,
+// batch txs go through the BatchAuthenticator but cancel txs do not. A cancel replaces a
+// tx stuck in the pool and carries no batch data. Routing a blob cancel through auth would
+// send a calldata auth tx first, which the pool refuses while the blob tx the cancel is
+// meant to replace is still pending.
+func TestDispatchAuthenticatedSendTx_CancelBypassesAuth(t *testing.T) {
+	newSubmitter := func(t *testing.T) *BatchSubmitter {
+		l := newAuthSubmitter(t)
+		l.RollupConfig.EspressoTime = u64(0)
+		l.Config.NetworkTimeout = time.Second
+		l.L1Client = &mockFixedTimeL1Client{time: 1000}
+		l.killCtx = context.Background()
+		return l
+	}
+
+	for name, candidate := range map[string]*txmgr.TxCandidate{
+		"calldata cancel": {TxData: []byte{}},
+		"blob cancel":     testBlobCandidate(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newSubmitter(t)
+			// Canned responses let a regression run the auth path to completion and fail on
+			// the assertions below rather than in the fake.
+			queue := &fakeTxSender{
+				responses: []txmgr.TxReceipt[txRef]{
+					{Receipt: receiptWithBlock(100)},
+					{Receipt: receiptWithBlock(101)},
+				},
+			}
+			receiptsCh := make(chan txmgr.TxReceipt[txRef], 1)
+
+			handled := l.dispatchAuthenticatedSendTx(testAuthTxData(), true, candidate, queue, receiptsCh)
+			l.waitForAuthGroup()
+
+			require.False(t, handled, "a cancel tx must fall through to the plain send path")
+			require.Empty(t, queue.sends, "a cancel tx must not be authenticated")
+			require.Empty(t, receiptsCh)
+		})
+	}
+
+	// Control: with the same gate, a batch tx is authenticated.
+	t.Run("batch tx", func(t *testing.T) {
+		l := newSubmitter(t)
+		queue := &fakeTxSender{
+			responses: []txmgr.TxReceipt[txRef]{
+				{Receipt: receiptWithBlock(100)}, // auth
+				{Receipt: receiptWithBlock(101)}, // batch
+			},
+		}
+		receiptsCh := make(chan txmgr.TxReceipt[txRef], 1)
+
+		handled := l.dispatchAuthenticatedSendTx(testAuthTxData(), false, &txmgr.TxCandidate{TxData: []byte("batch")}, queue, receiptsCh)
+		l.waitForAuthGroup()
+
+		require.True(t, handled)
+		require.Equal(t, 1, queue.pairCalls)
+		require.Equal(t, testAuthAddr, *queue.sends[0].candidate.To)
+		require.NoError(t, (<-receiptsCh).Err)
+	})
 }
