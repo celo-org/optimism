@@ -106,7 +106,8 @@ func (l *BatchSubmitter) submitAuthenticatedBatch(transactionReference txRef, ve
 	)
 
 	if len(candidate.Blobs) > 0 {
-		// SendPair doesn't support blobs.
+		// SendPair doesn't support blobs: the pool refuses the blob batch tx while
+		// the calldata auth tx is pending, so the pair must be serialized.
 		l.sendAuthSerialized(transactionReference, authReference, verifyCandidate, candidate, queue, receiptsCh)
 		return
 	}
@@ -128,26 +129,17 @@ func (l *BatchSubmitter) submitAuthenticatedBatch(transactionReference txRef, ve
 	}()
 }
 
-// sendAuthSerialized submits an auth+batch pair serially: the auth tx is sent
-// and confirmed first, then the batch tx. It runs on the publishing-loop goroutine and
-// blocks it for the pair's full confirmation cycle, so consecutive pairs never overlap.
+// sendAuthSerialized submits an auth+batch pair serially: both txs are built
+// before either is broadcast, so a blob batch tx that cannot be built costs no auth tx;
+// then the auth tx is sent and confirmed, which releases the account's reservation in
+// the calldata pool, and only then the batch tx (see txmgr.Queue.SendSerialPair). It
+// runs on the publishing-loop goroutine and blocks it for the pair's full confirmation
+// cycle, so consecutive pairs never overlap.
 func (l *BatchSubmitter) sendAuthSerialized(transactionReference, authReference txRef, verifyCandidate txmgr.TxCandidate, candidate *txmgr.TxCandidate, queue TxSender[txRef], receiptsCh chan txmgr.TxReceipt[txRef]) {
 	authReceiptCh := make(chan txmgr.TxReceipt[txRef], 1)
-	queue.Send(authReference, verifyCandidate, authReceiptCh)
-	authResult := <-authReceiptCh
-	if err := authResultError(authResult); err != nil {
-		l.Log.Error("authenticateBatchInfo transaction failed", "txRef", transactionReference, "err", err)
-		receiptsCh <- txmgr.TxReceipt[txRef]{
-			ID:  authReference,
-			Err: err,
-		}
-		return
-	}
-
-	// The auth tx is confirmed on L1, releasing the account's reservation in the
-	// calldata pool. Now send the blob batch tx.
 	batchReceiptCh := make(chan txmgr.TxReceipt[txRef], 1)
-	queue.Send(transactionReference, *candidate, batchReceiptCh)
+	queue.SendSerialPair(authReference, verifyCandidate, authReceiptCh, transactionReference, *candidate, batchReceiptCh)
+	authResult := <-authReceiptCh
 	batchResult := <-batchReceiptCh
 	l.resolveAuthPair(transactionReference, authReference, authResult, batchResult, receiptsCh)
 }

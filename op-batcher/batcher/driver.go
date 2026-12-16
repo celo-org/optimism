@@ -1161,6 +1161,9 @@ type TxSender[T any] interface {
 	// SendPair submits an ordered pair of transactions holding a single
 	// max-pending slot; see txmgr.Queue.SendPair.
 	SendPair(firstID T, first txmgr.TxCandidate, firstCh chan txmgr.TxReceipt[T], secondID T, second txmgr.TxCandidate, secondCh chan txmgr.TxReceipt[T])
+	// SendSerialPair submits an ordered pair whose second leg is broadcast only
+	// after the first confirms; see txmgr.Queue.SendSerialPair.
+	SendSerialPair(firstID T, first txmgr.TxCandidate, firstCh chan txmgr.TxReceipt[T], secondID T, second txmgr.TxCandidate, secondCh chan txmgr.TxReceipt[T])
 }
 
 // sendTx uses the txmgr queue to send the given transaction candidate after setting its
