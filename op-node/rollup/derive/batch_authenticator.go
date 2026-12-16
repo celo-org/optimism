@@ -77,9 +77,7 @@ func ComputeCalldataBatchHash(data []byte) common.Hash {
 }
 
 // ComputeBlobBatchHash computes keccak256(concat(blobHashes)), the same commitment for a
-// blob batch, agreed off-chain as above. No live path consumes it while calldata-only DA
-// is enforced: derivation drops blob batches before hashing them, and the batcher cannot
-// start with blob DA once espresso_time is set.
+// blob batch, agreed off-chain as above.
 func ComputeBlobBatchHash(blobHashes []common.Hash) common.Hash {
 	concatenated := make([]byte, 32*len(blobHashes))
 	for i, h := range blobHashes {
