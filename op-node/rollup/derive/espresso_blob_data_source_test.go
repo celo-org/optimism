@@ -158,28 +158,73 @@ func TestDataAndHashesFromTxsEventAuth(t *testing.T) {
 	})
 
 	t.Run("authenticated blob tx accepted", func(t *testing.T) {
+		// Two blobs, so the commitment has to cover every versioned hash, in order, as the
+		// batcher computes it.
 		l1F := &testutils.MockL1Source{}
-		blobHash := testutils.RandomHash(rng)
+		txBlobHashes := []common.Hash{testutils.RandomHash(rng), testutils.RandomHash(rng)}
 		blobTxData := &types.BlobTx{
 			Nonce:      rng.Uint64(),
 			Gas:        2_000_000,
 			To:         batchInboxAddr,
 			Data:       testutils.RandomData(rng, 100),
-			BlobHashes: []common.Hash{blobHash},
+			BlobHashes: txBlobHashes,
 		}
 		blobTx, _ := types.SignNewTx(privateKey, signer, blobTxData)
 
 		ref := eth.L1BlockRef{Number: 1, Time: BatchAuthEnforcementDelaySecs, Hash: testutils.RandomHash(rng)}
-		batchHash := ComputeBlobBatchHash([]common.Hash{blobHash})
+		batchHash := ComputeBlobBatchHash(txBlobHashes)
 		ref = mockAuthEvents(l1F, rng, ref, authenticatorAddr, batcherAddr, []common.Hash{batchHash})
 
 		data, blobHashes, err := dataAndHashesFromTxs(ctx, types.Transactions{blobTx}, &config, batcherAddr, l1F, ref, logger)
 		require.NoError(t, err)
-		require.Equal(t, 1, len(data))
-		require.Equal(t, 1, len(blobHashes))
-		require.Equal(t, blobHash, blobHashes[0]) // the authenticated blob's hash, not just any
-		require.Nil(t, data[0].calldata)          // blob placeholder
-		require.Nil(t, data[0].blob)              // blob placeholder
+		require.Equal(t, 2, len(data))
+		require.Equal(t, txBlobHashes, blobHashes) // the authenticated blobs' hashes, not just any
+		for _, d := range data {
+			require.Nil(t, d.calldata) // blob placeholder
+			require.Nil(t, d.blob)     // blob placeholder
+		}
+		l1F.AssertExpectations(t)
+	})
+
+	t.Run("authenticated blob tx rejected when sender differs from auth caller", func(t *testing.T) {
+		// Caller binding on the blob path: the commitment is authenticated by batcherAddr, but
+		// the blob tx is signed by altKey.
+		l1F := &testutils.MockL1Source{}
+		blobHash := testutils.RandomHash(rng)
+		blobTx, _ := types.SignNewTx(altKey, signer, &types.BlobTx{
+			Nonce:      rng.Uint64(),
+			Gas:        2_000_000,
+			To:         batchInboxAddr,
+			BlobHashes: []common.Hash{blobHash},
+		})
+
+		ref := eth.L1BlockRef{Number: 1, Time: BatchAuthEnforcementDelaySecs, Hash: testutils.RandomHash(rng)}
+		ref = mockAuthEvents(l1F, rng, ref, authenticatorAddr, batcherAddr, []common.Hash{ComputeBlobBatchHash([]common.Hash{blobHash})})
+
+		data, blobHashes, err := dataAndHashesFromTxs(ctx, types.Transactions{blobTx}, &config, batcherAddr, l1F, ref, logger)
+		require.NoError(t, err)
+		require.Equal(t, 0, len(data))
+		require.Equal(t, 0, len(blobHashes))
+		l1F.AssertExpectations(t)
+	})
+
+	t.Run("batcher blob tx rejected without auth event", func(t *testing.T) {
+		// Once enforced, the batcher's sender no longer authorizes a blob batch on its own.
+		l1F := &testutils.MockL1Source{}
+		blobTx, _ := types.SignNewTx(privateKey, signer, &types.BlobTx{
+			Nonce:      rng.Uint64(),
+			Gas:        2_000_000,
+			To:         batchInboxAddr,
+			BlobHashes: []common.Hash{testutils.RandomHash(rng)},
+		})
+
+		ref := eth.L1BlockRef{Number: 1, Time: BatchAuthEnforcementDelaySecs, Hash: testutils.RandomHash(rng)}
+		ref = mockAuthEvents(l1F, rng, ref, authenticatorAddr, batcherAddr, nil)
+
+		data, blobHashes, err := dataAndHashesFromTxs(ctx, types.Transactions{blobTx}, &config, batcherAddr, l1F, ref, logger)
+		require.NoError(t, err)
+		require.Equal(t, 0, len(data))
+		require.Equal(t, 0, len(blobHashes))
 		l1F.AssertExpectations(t)
 	})
 

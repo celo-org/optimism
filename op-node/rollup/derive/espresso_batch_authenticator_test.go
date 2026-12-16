@@ -62,6 +62,16 @@ func TestComputeBlobBatchHash(t *testing.T) {
 	require.Equal(t, expected, hash)
 }
 
+// TestComputeBlobBatchHashVector pins the commitment for two versioned hashes. celo-kona's
+// test_compute_blob_batch_hash_vector pins the same value, so both clients derive the same
+// commitment for a blob batch.
+func TestComputeBlobBatchHashVector(t *testing.T) {
+	h1 := common.HexToHash("0x0100000000000000000000000000000000000000000000000000000000000001")
+	h2 := common.HexToHash("0x0100000000000000000000000000000000000000000000000000000000000002")
+	hash := ComputeBlobBatchHash([]common.Hash{h1, h2})
+	require.Equal(t, common.HexToHash("0xf1d9d2256e130f31f05b03d122e1285cf54333833da249d21f23a9aabb824965"), hash)
+}
+
 func TestComputeBlobBatchHashSingle(t *testing.T) {
 	h := common.HexToHash("0xabcdef")
 	hash := ComputeBlobBatchHash([]common.Hash{h})
