@@ -122,6 +122,14 @@ jobs:
           ref: ${{ inputs.base-ref || github.event.pull_request.base.sha }}
           path: base
 
+      # On celo-rebase-20 and later, the baseline image build regenerates
+      # superchain-configs.zip from this submodule. Older baselines don't have it.
+      - name: Check out baseline superchain-registry
+        run: |
+          if git -C base config --file .gitmodules --get-regexp '\.path$' | grep -q ' superchain-registry$'; then
+            git -C base submodule update --init --depth=1 superchain-registry
+          fi
+
       - name: Report tested revisions
         run: |
           printf 'Candidate: %s\n' "$(git rev-parse HEAD)"
@@ -141,6 +149,7 @@ jobs:
           . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
           nix --extra-experimental-features "nix-command flakes" develop --command bash -euc '
             just build-contracts
+            just build-superchain-go
             gotestsum --format github-actions -- -timeout 45m -count 1 -run TestTEEBatcherUpgrade ./espresso/enclave-tests/
           '
 

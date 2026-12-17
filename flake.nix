@@ -11,9 +11,10 @@
   # Notes:
   # - In a git repo, flakes only see tracked files — `git add flake.nix flake.lock`
   #   is required for `nix develop` to work.
-  # - forge is pinned to the official v1.2.3 release binaries (same version mise.toml
-  #   pins for CI). Newer forge (e.g. 1.7.x) fails the contracts build: it applies
-  #   `deny = "warnings"` to solc warnings that 1.2.3 tolerates.
+  # - forge is pinned to the official release binaries of the version mise.toml pins
+  #   for CI (1.8.3 on celo-rebase-20); keep the two in sync.
+  # - yq and zip build op-core/superchain/bundle/superchain-configs.zip
+  #   (`just build-superchain-go`), which every Go package reaching op-deployer embeds.
   # - forge downloads the solc versions resolved from foundry.toml on first build
   #   (needs network).
   description = "Toolchain for celo-org/optimism Espresso e2e tests";
@@ -31,12 +32,12 @@
 
       # Official foundry release binaries. The alpine builds are static musl
       # binaries, so they run unpatched from the nix store on any Linux.
-      foundryVersion = "1.2.3";
+      foundryVersion = "1.8.3";
       foundryAssets = {
-        x86_64-linux = { asset = "alpine_amd64"; hash = "sha256-AVGAVxx5znZkcXdo2y816HjmrZiog3UFR4l0IMOixGE="; };
-        aarch64-linux = { asset = "alpine_arm64"; hash = "sha256-xA9Hhr3jlFFMEHQ5Ckd7felXTnyVVhyksDsnXePxPBc="; };
-        x86_64-darwin = { asset = "darwin_amd64"; hash = "sha256-4+K0JcfhuMhT7UVCdrIP9QD6gtZcyVrK0iW0twY63Uo="; };
-        aarch64-darwin = { asset = "darwin_arm64"; hash = "sha256-o/PxQXp6AqFpQun8hkGNASHC2QTBE/6xsmydadxvKH0="; };
+        x86_64-linux = { asset = "alpine_amd64"; hash = "sha256-cqDozgacUGVafX2TkImkLiQt6/uQIzmyZWHdPodX1sA="; };
+        aarch64-linux = { asset = "alpine_arm64"; hash = "sha256-5Iv0ZodKloSk91zmtuuOBoCDtxOK7Fl8f1toEO1GIBA="; };
+        x86_64-darwin = { asset = "darwin_amd64"; hash = "sha256-G0aSKWgbMePGagcTKBG5lGCyh0oKSN47KVACNEVPR7g="; };
+        aarch64-darwin = { asset = "darwin_arm64"; hash = "sha256-Vi+cL5CU5RLx78HgBced52QsJ//B5+nc+OMbqlRXfW4="; };
       };
       foundryFor = pkgs:
         let a = foundryAssets.${pkgs.stdenv.hostPlatform.system};
@@ -64,6 +65,8 @@
             (foundryFor pkgs)
             gotestsum
             git
+            yq-go
+            zip
           ];
         };
       });
