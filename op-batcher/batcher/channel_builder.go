@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 
 	"github.com/ethereum-optimism/optimism/op-node/rollup"
 	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
@@ -60,6 +61,14 @@ type ChannelBuilder struct {
 	timeout uint64
 	// reason for currently set timeout
 	timeoutReason error
+	// L1 block the max channel duration counts from
+	durationStart uint64
+	// earliest sequencing window timeout of the channel's blocks, 0 if unset
+	swTimeout uint64
+	// earliest channel timeout from published frames, 0 if none published
+	chTimeout uint64
+	// set once the channel is kept open past MaxChannelDuration for a high L1 base fee
+	heldForHighFee bool
 
 	// Reason for the channel being full. Set by setFullErr so it's always
 	// guaranteed to be a ChannelFullError wrapping the specific reason.
@@ -215,6 +224,9 @@ func (c *ChannelBuilder) AddBlock(block SizedBlock) (*derive.L1BlockInfo, error)
 // in.
 func (c *ChannelBuilder) FramePublished(l1BlockNum uint64) {
 	timeout := l1BlockNum + c.cfg.ChannelTimeout - c.cfg.SubSafetyMargin
+	if c.chTimeout == 0 || timeout < c.chTimeout {
+		c.chTimeout = timeout
+	}
 	c.updateTimeout(timeout, ErrChannelTimeoutClose)
 }
 
@@ -227,6 +239,7 @@ func (c *ChannelBuilder) updateDurationTimeout(l1BlockNum uint64) {
 	if c.cfg.MaxChannelDuration == 0 {
 		return
 	}
+	c.durationStart = l1BlockNum
 	c.updateTimeout(l1BlockNum+c.cfg.MaxChannelDuration, ErrMaxDurationReached)
 }
 
@@ -236,6 +249,9 @@ func (c *ChannelBuilder) updateDurationTimeout(l1BlockNum uint64) {
 // timeout.
 func (c *ChannelBuilder) updateSwTimeout(l1InfoNumber uint64) {
 	timeout := l1InfoNumber + c.cfg.SeqWindowSize - c.cfg.SubSafetyMargin
+	if c.swTimeout == 0 || timeout < c.swTimeout {
+		c.swTimeout = timeout
+	}
 	c.updateTimeout(timeout, ErrSeqWindowClose)
 }
 
@@ -255,10 +271,44 @@ func (c *ChannelBuilder) updateTimeout(timeoutBlockNum uint64, reason error) {
 // CheckTimeout checks if the channel is timed out at the given block number and
 // in this case marks the channel as full, if it wasn't full already.
 func (c *ChannelBuilder) CheckTimeout(l1BlockNum uint64) {
-	if c.timeout != 0 && !c.IsFull() && l1BlockNum >= c.timeout {
-		c.log.Debug("checking timeout", "l1blockNum", l1BlockNum, "timeout", c.timeout)
-		c.setFullErr(c.timeoutReason)
+	c.CheckTimeoutAtBaseFee(l1BlockNum, nil)
+}
+
+// CheckTimeoutAtBaseFee is CheckTimeout, except that a channel whose max
+// channel duration has passed stays open while l1BaseFee is at or above
+// HighFeeThreshold, up to HighFeeMaxChannelDuration. The sequencing window
+// and channel timeouts still apply.
+func (c *ChannelBuilder) CheckTimeoutAtBaseFee(l1BlockNum uint64, l1BaseFee *big.Int) {
+	if c.timeout == 0 || c.IsFull() || l1BlockNum < c.timeout {
+		return
 	}
+	if deadline, hold := c.highFeeDeadline(l1BaseFee); hold && l1BlockNum < deadline {
+		if !c.heldForHighFee {
+			c.heldForHighFee = true
+			c.log.Info("Keeping channel open while the L1 base fee is high",
+				"l1_base_fee", l1BaseFee, "threshold", c.cfg.HighFeeThreshold, "until_l1_block", deadline)
+		}
+		return
+	}
+	c.log.Debug("checking timeout", "l1blockNum", l1BlockNum, "timeout", c.timeout)
+	c.setFullErr(c.timeoutReason)
+}
+
+// highFeeDeadline returns the L1 block until which a channel past its max
+// duration may stay open, and whether the high-fee extension applies.
+func (c *ChannelBuilder) highFeeDeadline(l1BaseFee *big.Int) (uint64, bool) {
+	if c.timeoutReason != ErrMaxDurationReached || c.cfg.HighFeeMaxChannelDuration == 0 ||
+		c.cfg.HighFeeThreshold == nil || l1BaseFee == nil || l1BaseFee.Cmp(c.cfg.HighFeeThreshold) < 0 {
+		return 0, false
+	}
+	deadline := c.durationStart + c.cfg.HighFeeMaxChannelDuration
+	// Never hold past the sequencing window or, once frames are on L1, the channel timeout.
+	for _, t := range []uint64{c.swTimeout, c.chTimeout} {
+		if t != 0 && t < deadline {
+			deadline = t
+		}
+	}
+	return deadline, true
 }
 
 // IsFull returns whether the channel is full.
