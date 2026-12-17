@@ -46,8 +46,8 @@ func TestEspressoEnqueueDiscardsFetchAfterReset(t *testing.T) {
 	loader := &BlockLoader{batcher: batcher, queuedBlocks: queued, prevSyncStatus: status}
 	_, staleBlock := newEspressoLoadingBatch(t, batcher, 11, common.Hash{0xff})
 	fetch := newLoadingBarrier()
-	endpoints.ethClient.Mock.On("BlockByNumber", staleBlock.Number()).
-		Return(staleBlock, nil).Once().Run(func(mock.Arguments) { fetch.wait() })
+	endpoints.ethClient.Mock.On("PayloadByNumber", staleBlock.NumberU64()).
+		Return(blockAsPayloadEnv(t, staleBlock), new(error)).Once().Run(func(mock.Arguments) { fetch.wait() })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

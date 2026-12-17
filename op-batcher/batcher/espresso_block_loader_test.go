@@ -620,7 +620,7 @@ func TestEnqueueBlocksResumesAfterFetchFailure(t *testing.T) {
 		next, action := loader.nextBlockRange(status)
 		require.Equal(t, EnqueueBlockAction(ActionEnqueue), action)
 		require.Equal(t, inclusiveBlockRange{refs[start].Number, 14}, next)
-		loader.EnqueueBlocks(t.Context(), next)
+		loader.EnqueueBlocks(t.Context(), next, 0)
 		waitEspressoGroup(t, submitter)
 
 		require.Equal(t, refs[:wantQueued], loader.queuedBlocks)

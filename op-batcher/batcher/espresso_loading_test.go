@@ -468,7 +468,7 @@ func TestEspressoClearStatePreservesFreshWorkAfterReset(t *testing.T) {
 	// fresh work arrives before that request is handled.
 	batcher.clearState(t.Context())
 	_, freshBlock := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-	require.NoError(t, batcher.channelMgr.AddL2Block(freshBlock))
+	require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(freshBlock)))
 
 	batcher.espressoRequestResetIfEpochMatches(t.Context(), epoch)
 	require.False(t, batcher.espressoResetIfPending(t.Context()))
@@ -719,7 +719,7 @@ func TestEspressoPendingResetExcludesPublication(t *testing.T) {
 			cfg.CompressorConfig.TargetOutputSize = 1 // Produce a frame on the first block.
 			batcher.channelMgr = NewChannelManager(batcher.Log, batcher.Metr, cfg, batcher.RollupConfig)
 			_, oldBlock := newEspressoLoadingBatch(t, batcher, 11, common.Hash{0xff})
-			require.NoError(t, batcher.channelMgr.AddL2Block(oldBlock))
+			require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(oldBlock)))
 			oldChannel, err := batcher.channelMgr.getReadyChannel(status.HeadL1.ID(), pubInfo{})
 			require.NoError(t, err)
 			require.True(t, oldChannel.HasTxData(), "publication must have ready work before the reset")
@@ -755,7 +755,7 @@ func TestEspressoPendingResetExcludesPublication(t *testing.T) {
 				if mode.enabled {
 					publicationErr = batcher.publishTxToL1(t.Context(), nil, receipts, nil, pubInfo{})
 				} else {
-					extracted, publicationErr = batcher.txDataForPublication(status.HeadL1.ID(), false, pubInfo{})
+					extracted, publicationErr = batcher.txDataForPublication(testL1Head(status.HeadL1.Number), false, pubInfo{})
 				}
 			}()
 			receiveTestValue(t, checked)
@@ -774,8 +774,8 @@ func TestEspressoPendingResetExcludesPublication(t *testing.T) {
 			receiveTestValue(t, reset)
 			require.False(t, batcher.espressoResetPending)
 			_, freshBlock := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-			require.NoError(t, batcher.channelMgr.AddL2Block(freshBlock))
-			extracted, err = batcher.txDataForPublication(status.HeadL1.ID(), false, pubInfo{})
+			require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(freshBlock)))
+			extracted, err = batcher.txDataForPublication(testL1Head(status.HeadL1.Number), false, pubInfo{})
 			require.NoError(t, err, "publication must resume with canonical work after reset")
 			require.Positive(t, extracted.Len())
 			gasPricer.AssertCalled(t, "SuggestGasPriceCaps", mock.Anything)
@@ -793,7 +793,7 @@ func TestNonEspressoPublicationIgnoresStreamerLock(t *testing.T) {
 	cfg.CompressorConfig.TargetOutputSize = 1
 	batcher.channelMgr = NewChannelManager(batcher.Log, batcher.Metr, cfg, batcher.RollupConfig)
 	_, block := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-	require.NoError(t, batcher.channelMgr.AddL2Block(block))
+	require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block)))
 	channel, err := batcher.channelMgr.getReadyChannel(status.HeadL1.ID(), pubInfo{})
 	require.NoError(t, err)
 	require.True(t, channel.HasTxData())
@@ -809,7 +809,7 @@ func TestNonEspressoPublicationIgnoresStreamerLock(t *testing.T) {
 	})
 	go func() {
 		defer close(done)
-		extracted, publicationErr = batcher.txDataForPublication(status.HeadL1.ID(), false, pubInfo{})
+		extracted, publicationErr = batcher.txDataForPublication(testL1Head(status.HeadL1.Number), false, pubInfo{})
 	}()
 	receiveTestValue(t, done)
 	require.NoError(t, publicationErr)
@@ -856,7 +856,7 @@ func TestEspressoLoadingLoopInvalidatesSnapshotFetchedDuringReset(t *testing.T) 
 		Number: 12, Hash: common.Hash{0xff}, L1Origin: status.LocalSafeL2.L1Origin,
 	}
 	_, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-	require.NoError(t, batcher.channelMgr.AddL2Block(block11))
+	require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block11)))
 	streamer := &gatedLoadingStreamer{}
 	batcher.espressoSession = &espressoSession{streamer: streamer}
 	ctx, cancel := context.WithCancel(t.Context())
