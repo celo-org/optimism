@@ -14,8 +14,8 @@ import (
 	"github.com/ethereum-optimism/optimism/op-e2e/system/e2esys"
 	"github.com/ethereum-optimism/optimism/op-e2e/system/helpers"
 	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/ethereum/go-ethereum/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,7 +83,7 @@ func collectBatchesPublishedOnUnfinalizedL1Blocks(ctx context.Context, t *testin
 		height := uint64(i) + unsafeL2BlockNumber
 
 		//Send some transactions to fill the batches
-		receipt := helpers.SendL2TxWithID(t, system.Cfg.L2ChainIDBig(), l2Seq, system.Cfg.Secrets.Bob, func(opts *helpers.TxOpts) {
+		receipt := helpers.SendL2TxWithID(t, system.Cfg.L2ChainIDBig(), system.NodeSourceClient(e2esys.RoleSeq), system.Cfg.Secrets.Bob, func(opts *helpers.TxOpts) {
 			opts.Nonce = nonce
 			opts.ToAddr = &addressAlice
 			opts.Value = new(big.Int).SetUint64(1)
@@ -96,7 +96,10 @@ func collectBatchesPublishedOnUnfinalizedL1Blocks(ctx context.Context, t *testin
 
 		if err == nil { // Insert new batch in the list
 
-			batch, l2HeadL1Info, err := derive.BlockToSingularBatch(system.RollupCfg(), l2Head)
+			// WaitForBlockToBeSafe returns only the header; the batch needs the full block.
+			l2Block, err := l2Verif.BlockByHash(ctx, l2Head.Hash())
+			require.NoError(t, err)
+			batch, l2HeadL1Info, err := derive.BlockToSingularBatch(system.RollupCfg(), l2Block)
 			require.NoError(t, err)
 			log.Info("l2HeadL1Info", "value", l2HeadL1Info)
 

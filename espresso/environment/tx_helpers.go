@@ -14,9 +14,10 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 
+	optypes "github.com/ethereum-optimism/optimism/op-core/types"
 	"github.com/ethereum-optimism/optimism/op-e2e/system/e2esys"
 	"github.com/ethereum-optimism/optimism/op-e2e/system/helpers"
-	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum-optimism/optimism/op-service/sources"
 )
 
 // runSimpleL2Transfer runs a simple L2 burn transaction and verifies it on the
@@ -27,7 +28,7 @@ func RunSimpleL2Transfer(
 	system *e2esys.System,
 	nonce uint64,
 	amount big.Int,
-	l2Seq *ethclient.Client,
+	l2Seq *sources.EthClient,
 ) common.Hash {
 	_, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -78,7 +79,7 @@ func RunSimpleL1TransferAndVerifier(ctx context.Context, t *testing.T, system *e
 	// Send a Deposit Transaction
 	mintAmount := big.NewInt(1_000_000_000_000)
 	options.Value = mintAmount
-	_ = helpers.SendDepositTx(t, system.Cfg, l1Client, l2Verif, options, nil)
+	_ = helpers.SendDepositTx(t, system.Cfg, l1Client, system.NodeSourceClient(e2esys.RoleVerif), options, nil)
 
 	endBalance, err := wait.ForBalanceChange(ctx, l2Verif, fromAddress, startBalance)
 	require.NoError(t, err, "waiting for balance change failed")
@@ -102,7 +103,7 @@ func RunSimpleL2BurnWithTimeout(ctx context.Context, t *testing.T, system *e2esy
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	l2Seq := system.NodeClient(e2esys.RoleSeq)
+	l2Seq := system.NodeSourceClient(e2esys.RoleSeq)
 	l2Verif := system.NodeClient(e2esys.RoleVerif)
 
 	senderKey := system.Cfg.Secrets.Bob
@@ -129,7 +130,7 @@ func RunSimpleL2BurnWithTimeout(ctx context.Context, t *testing.T, system *e2esy
 			L2TxWithAmount(amountToBurn),
 			L2TxWithNonce(nonce),
 			L2TxWithToAddress(&burnAddress),
-			L2TxWithVerifyOnClients(l2Verif),
+			L2TxWithVerifyOnClients(system.NodeSourceClient(e2esys.RoleVerif)),
 		),
 	)
 
@@ -152,22 +153,22 @@ func RunSimpleL2BurnWithTimeout(ctx context.Context, t *testing.T, system *e2esy
 // Bob.
 //
 // This will return once all receipts have been returned.
-func RunSimpleMultiTransactions(ctx context.Context, t *testing.T, system *e2esys.System, numTransactions int) ([]*types.Receipt, error) {
+func RunSimpleMultiTransactions(ctx context.Context, t *testing.T, system *e2esys.System, numTransactions int) ([]*optypes.Receipt, error) {
 	ctx, cancel := context.WithTimeoutCause(ctx, 2*time.Minute, fmt.Errorf("failed to submit all transactions within time frame: %w", context.DeadlineExceeded))
 	defer cancel()
 
 	senderKey := system.Cfg.Secrets.Bob
 	senderAddress := system.Cfg.Secrets.Addresses().Bob
-	l2Seq := system.NodeClient(e2esys.RoleSeq)
+	l2Seq := system.NodeSourceClient(e2esys.RoleSeq)
 	nonce, err := l2Seq.NonceAt(ctx, senderAddress, nil)
 	if err != nil {
 		require.NoError(t, err, "failed to get nonce for account %s", senderAddress)
 	}
 
-	ch := make(chan *types.Receipt, numTransactions)
+	ch := make(chan *optypes.Receipt, numTransactions)
 	defer close(ch)
 	for i := range numTransactions {
-		go (func(ch chan *types.Receipt, i int, nonce uint64) {
+		go (func(ch chan *optypes.Receipt, i int, nonce uint64) {
 			receipt := helpers.SendL2Tx(t, system.Cfg, l2Seq, senderKey, func(opts *helpers.TxOpts) {
 				opts.Nonce = nonce + uint64(i)
 				// We need to explicitly increase the gas beyond some threshold
@@ -179,7 +180,7 @@ func RunSimpleMultiTransactions(ctx context.Context, t *testing.T, system *e2esy
 		})(ch, i, nonce)
 	}
 
-	var receipts []*types.Receipt
+	var receipts []*optypes.Receipt
 	for range numTransactions {
 		select {
 		case <-ctx.Done():
@@ -198,7 +199,7 @@ func RunSimpleMultiTransactions(ctx context.Context, t *testing.T, system *e2esy
 // Behaviour is otherwise identical: it signs and sends the tx, waits for an OK
 // receipt on l2Client, asserts the expected status, and verifies the same
 // receipt on every TxOpts.VerifyClients client.
-func sendL2TxAndVerify(ctx context.Context, t *testing.T, chainID *big.Int, l2Client *ethclient.Client, privKey *ecdsa.PrivateKey, applyTxOpts helpers.TxOptsFn) *types.Receipt {
+func sendL2TxAndVerify(ctx context.Context, t *testing.T, chainID *big.Int, l2Client *sources.EthClient, privKey *ecdsa.PrivateKey, applyTxOpts helpers.TxOptsFn) *optypes.Receipt {
 	opts := &helpers.TxOpts{
 		Value:          common.Big0,
 		GasTipCap:      big.NewInt(10),
@@ -221,13 +222,13 @@ func sendL2TxAndVerify(ctx context.Context, t *testing.T, chainID *big.Int, l2Cl
 
 	require.NoError(t, l2Client.SendTransaction(ctx, tx), "Sending L2 tx")
 
-	receipt, err := wait.ForReceiptOK(ctx, l2Client, tx.Hash())
+	receipt, err := wait.ForOPReceiptOK(ctx, l2Client, tx.Hash())
 	require.NoError(t, err, "Waiting for L2 tx")
 	require.Equal(t, opts.ExpectedStatus, receipt.Status, "TX should have expected status")
 
 	for i, client := range opts.VerifyClients {
 		t.Logf("Waiting for tx %v on verification client %d", tx.Hash(), i)
-		receiptVerif, err := wait.ForReceiptOK(ctx, client, tx.Hash())
+		receiptVerif, err := wait.ForOPReceiptOK(ctx, client, tx.Hash())
 		require.NoErrorf(t, err, "Waiting for L2 tx on verification client %d", i)
 		require.Equalf(t, receipt, receiptVerif, "Receipts should be the same on sequencer and verification client %d", i)
 	}

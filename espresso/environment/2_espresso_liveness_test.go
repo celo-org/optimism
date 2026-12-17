@@ -7,10 +7,10 @@ import (
 	"testing"
 
 	env "github.com/ethereum-optimism/optimism/espresso/environment"
+	optypes "github.com/ethereum-optimism/optimism/op-core/types"
 	"github.com/ethereum-optimism/optimism/op-e2e/e2eutils/wait"
 	"github.com/ethereum-optimism/optimism/op-e2e/system/e2esys"
 	"github.com/ethereum-optimism/optimism/op-e2e/system/helpers"
-	geth_types "github.com/ethereum/go-ethereum/core/types"
 )
 
 // TestE2eDevnetWithEspressoDegradedLiveness is a test that checks that
@@ -80,7 +80,7 @@ func TestE2eDevnetWithEspressoDegradedLiveness(t *testing.T) {
 
 	addressAlice := system.Cfg.Secrets.Addresses().Alice
 
-	l2Seq := system.NodeClient(e2esys.RoleSeq)
+	l2Seq := system.NodeSourceClient(e2esys.RoleSeq)
 	l2Verif := system.NodeClient(e2esys.RoleVerif)
 
 	balanceAliceInitial, err := l2Verif.BalanceAt(ctx, addressAlice, nil)
@@ -90,7 +90,7 @@ func TestE2eDevnetWithEspressoDegradedLiveness(t *testing.T) {
 
 	const N = 10
 	{
-		var receipts []*geth_types.Receipt
+		var receipts []*optypes.Receipt
 
 		for i := range N {
 			receipt := helpers.SendL2TxWithID(t, system.Cfg.L2ChainIDBig(), l2Seq, system.Cfg.Secrets.Bob, func(opts *helpers.TxOpts) {

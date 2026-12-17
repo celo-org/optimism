@@ -1207,7 +1207,7 @@ func (d *DeployConfig) RollupConfig(l1StartBlock *eth.BlockRef, l2GenesisBlockHa
 		SettlementChainID:      d.SettlementChainID,
 		Cel2Time:               func() *uint64 { v := uint64(0); return &v }(),
 
-		EspressoTime:              d.EspressoTime(l1StartTime),
+		EspressoTime:              d.EspressoTime(l2GenesisTime),
 		BatchAuthenticatorAddress: d.BatchAuthenticatorAddress,
 	}, nil
 }

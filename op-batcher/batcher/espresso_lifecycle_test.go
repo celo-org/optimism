@@ -321,7 +321,7 @@ func TestEspressoPersistentSubmitFailureDiagnostics(t *testing.T) {
 	}
 	waitEspressoGroup(t, s)
 
-	submitFailures := opmetrics.NewMetricChecker(t, metr.Registry()).
+	submitFailures := metricstest.NewMetricChecker(t, metr.Registry()).
 		FindByName("op_batcher_test_espresso_submit_failures_total").FindByLabels(nil).Counter.GetValue()
 	require.EqualValues(t, failures, submitFailures)
 	require.Len(t, logs.FindLogs(testlog.NewMessageFilter("Espresso submission failed; retrying")), failures-1)

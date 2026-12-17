@@ -18,11 +18,11 @@ import (
 	"github.com/ethereum-optimism/optimism/op-e2e/system/e2esys"
 	"github.com/ethereum-optimism/optimism/op-e2e/system/helpers"
 	"github.com/ethereum-optimism/optimism/op-service/bigs"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	geth_types "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/params"
 )
 
@@ -74,7 +74,7 @@ func TestDeterministicDerivationExecutionStateWithInvalidTransaction(t *testing.
 
 		mintAmount := new(big.Int).SetUint64(1)
 		bobOptions.Value = mintAmount
-		_ = helpers.SendDepositTx(t, system.Cfg, l1Client, l2Verif, bobOptions, func(l2Opts *helpers.DepositTxOpts) {
+		_ = helpers.SendDepositTx(t, system.Cfg, l1Client, system.NodeSourceClient(e2esys.RoleVerif), bobOptions, func(l2Opts *helpers.DepositTxOpts) {
 			// Send from Bob to Alice
 			l2Opts.ToAddr = addressAlice
 		})

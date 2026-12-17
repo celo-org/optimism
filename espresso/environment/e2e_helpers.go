@@ -8,9 +8,9 @@ import (
 	"github.com/ethereum-optimism/optimism/op-batcher/flags"
 	"github.com/ethereum-optimism/optimism/op-e2e/system/e2esys"
 	"github.com/ethereum-optimism/optimism/op-e2e/system/helpers"
+	"github.com/ethereum-optimism/optimism/op-service/sources"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/ethclient"
 )
 
 // L2TxWithAmount is a helper.TxOptsFn that sets the Amount of the transaction.
@@ -37,7 +37,7 @@ func L2TxWithToAddress(toAddr *common.Address) helpers.TxOptsFn {
 
 // L2TxWithVerifyOnClients is a helper.TxOptsFn that sets the list of
 // verification clients to verify the transaction on.
-func L2TxWithVerifyOnClients(clients ...*ethclient.Client) helpers.TxOptsFn {
+func L2TxWithVerifyOnClients(clients ...*sources.EthClient) helpers.TxOptsFn {
 	return func(opts *helpers.TxOpts) {
 		opts.VerifyOnClients(clients...)
 	}

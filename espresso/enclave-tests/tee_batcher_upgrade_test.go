@@ -45,7 +45,7 @@ func TestTEEBatcherUpgrade(t *testing.T) {
 	aliceAddress := crypto.PubkeyToAddress(alice.PublicKey)
 	nonce, err := l2Seq.NonceAt(ctx, aliceAddress, nil)
 	require.NoError(t, err)
-	pending := helpers.SendL2Tx(t, sys.Cfg, l2Seq, alice, env.L2TxWithOptions(
+	pending := helpers.SendL2Tx(t, sys.Cfg, sys.NodeSourceClient(e2esys.RoleSeq), alice, env.L2TxWithOptions(
 		env.L2TxWithNonce(nonce),
 		env.L2TxWithToAddress(&aliceAddress),
 	))

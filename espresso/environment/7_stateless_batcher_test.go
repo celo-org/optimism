@@ -51,7 +51,7 @@ func TestStatelessBatcher(t *testing.T) {
 
 	addressAlice := system.Cfg.Secrets.Addresses().Alice
 	rollupClient := system.RollupClient(e2esys.RoleVerif)
-	l2Seq := system.NodeClient(e2esys.RoleSeq)
+	l2Seq := system.NodeSourceClient(e2esys.RoleSeq)
 	l2Verif := system.NodeClient(e2esys.RoleVerif)
 
 	// Fund Alice
