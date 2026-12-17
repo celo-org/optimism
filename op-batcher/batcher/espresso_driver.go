@@ -94,7 +94,7 @@ func (a *batcherL2Adapter) HeaderHashByNumber(ctx context.Context, number *big.I
 	if !number.IsUint64() {
 		return common.Hash{}, fmt.Errorf("block number %v out of range", number)
 	}
-	envelope, err := a.PayloadSource.PayloadByNumber(ctx, number.Uint64())
+	envelope, err := a.PayloadSource.PayloadByNumber(ctx, bigs.Uint64Strict(number))
 	if err != nil {
 		return common.Hash{}, err
 	}
