@@ -543,6 +543,51 @@ func TestEspressoAuth_Calldata(t *testing.T) {
 	require.Equal(t, crypto.PubkeyToAddress(key.PublicKey), crypto.PubkeyToAddress(*recovered))
 }
 
+// TestEspressoAuth_Blob verifies the TEE path handles a blob batch: it signs the blob commitment
+// (over the versioned hashes, not the empty calldata) and submits the auth and blob batch txs as
+// one serial pair, as the fallback path does.
+func TestEspressoAuth_Blob(t *testing.T) {
+	key, err := crypto.GenerateKey()
+	require.NoError(t, err)
+
+	l := newAuthSubmitter(t)
+	l.RollupConfig.L1ChainID = big.NewInt(1)
+	l.espressoSession = &espressoSession{teeVerifierAddress: common.HexToAddress("0x00000000000000000000000000000000000000bb")}
+	l.Config.Espresso.BatcherPrivateKey = key
+
+	txdata := testAuthTxData()
+	txdata.daType = DaTypeBlob
+	candidate := testBlobCandidate()
+
+	queue := &fakeTxSender{
+		responses: []txmgr.TxReceipt[txRef]{
+			{Receipt: receiptWithBlock(100)},
+			{Receipt: receiptWithBlock(101)},
+		},
+	}
+	receiptsCh := make(chan txmgr.TxReceipt[txRef], 1)
+
+	l.sendTxWithEspresso(txdata, false, candidate, queue, receiptsCh)
+	l.authGroup.Wait()
+
+	require.Equal(t, 0, queue.pairCalls, "blob pair must not be pipelined")
+	require.Equal(t, 1, queue.serialPairCalls)
+	require.Len(t, queue.sends, 2)
+	require.Equal(t, testAuthAddr, *queue.sends[0].candidate.To)
+	require.Len(t, queue.sends[1].candidate.Blobs, 1)
+
+	expectedCommitment, err := computeCommitment(candidate)
+	require.NoError(t, err)
+	require.NotEqual(t, crypto.Keccak256Hash(candidate.TxData), common.Hash(expectedCommitment))
+	commitment, signature := unpackAuthenticateBatchInfo(t, queue.sends[0].candidate.TxData)
+	require.Equal(t, expectedCommitment, commitment)
+	require.Len(t, signature, 65, "TEE path must send a 65-byte EIP-712 signature")
+
+	got := <-receiptsCh
+	require.NoError(t, got.Err)
+	require.Equal(t, txdata.ID().String(), got.ID.id.String())
+}
+
 // TestComputeCommitment_Parity locks the batcher's batch-commitment computation to
 // the verifier's. The batcher must hash exactly what op-node derivation hashes, or
 // post-fork batches fail the commitment match and are silently dropped. It checks
