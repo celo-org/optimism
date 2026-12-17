@@ -186,7 +186,7 @@ func TestEspressoStreamerRejectsMalformedBatchBeforeCaching(t *testing.T) {
 	status.UnsafeL2 = eth.L2BlockRef{Number: 13, Hash: block13.Hash()}
 	status.FinalizedL1 = eth.L1BlockRef{Number: genesisL1Origin, Hash: common.Hash{123}}
 	endpoints.rollupClient.Mock.On("SyncStatus").Return(status, nil)
-	endpoints.ethClient.Mock.On("BlockByNumber", big.NewInt(11)).Return(block11, nil)
+	endpoints.ethClient.Mock.On("PayloadByNumber", uint64(11)).Return(blockAsPayloadEnv(t, block11), new(error))
 
 	ctx, cancel := context.WithCancel(t.Context())
 	streamer, err := batcher.setupEspressoStreamer(ctx)
