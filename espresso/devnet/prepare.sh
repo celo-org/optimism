@@ -151,6 +151,10 @@ intent -s .globalDeployOverrides.preimageOracleChallengePeriod -t int -v 0
 intent -s .globalDeployOverrides.dangerouslyAllowCustomDisputeParameters -t bool -v true
 intent -s .globalDeployOverrides.proofMaturityDelaySeconds -t int -v 12
 intent -s .globalDeployOverrides.disputeGameFinalityDelaySeconds -t int -v 6
+# op-deployer activates every fork OP Mainnet has at genesis, which includes
+# Karst, and op-geth refuses to build Karst blocks. TOML cannot leave the fork
+# unscheduled, so it activates ten years after genesis.
+intent -s .globalDeployOverrides.l2GenesisKarstTimeOffset -v 0x12cc0300
 
 # The Espresso batcher (HD index 6) is registered in the BatchAuthenticator;
 # the fallback batcher (HD index 2) is the SystemConfig batcher.
