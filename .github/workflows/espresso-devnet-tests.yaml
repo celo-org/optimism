@@ -65,12 +65,16 @@ jobs:
         run: echo "submodules=$(git submodule status --recursive | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       # Same key as espresso-e2e-tests.yaml, so the two workflows share it.
-      - name: Restore forge-artifacts cache
+      - name: Restore forge build cache
         id: forge-cache
         uses: actions/cache@v4
         with:
-          path: packages/contracts-bedrock/forge-artifacts
-          key: forge-artifacts-${{ steps.forge-inputs.outputs.submodules }}-${{ hashFiles('mise.toml', 'packages/contracts-bedrock/foundry.toml', 'packages/contracts-bedrock/src/**/*.sol', 'packages/contracts-bedrock/interfaces/**/*.sol', 'packages/contracts-bedrock/scripts/**/*.sol', 'packages/contracts-bedrock/test/**/*.sol', '.gitmodules') }}
+          # forge's compile cache too: op-deployer's forge runs read it, and
+          # a cache hit skips the compile that would write it.
+          path: |
+            packages/contracts-bedrock/forge-artifacts
+            packages/contracts-bedrock/cache
+          key: forge-build-${{ steps.forge-inputs.outputs.submodules }}-${{ hashFiles('mise.toml', 'packages/contracts-bedrock/foundry.toml', 'packages/contracts-bedrock/src/**/*.sol', 'packages/contracts-bedrock/interfaces/**/*.sol', 'packages/contracts-bedrock/scripts/**/*.sol', 'packages/contracts-bedrock/test/**/*.sol', '.gitmodules') }}
 
       - name: Compile contracts
         if: steps.forge-cache.outputs.cache-hit != 'true'
