@@ -328,6 +328,11 @@ func initAllocType(root string, allocType AllocType) error {
 	lgr.Info("deployer address", "address", deployerAddr.Hex())
 
 	for _, mode := range allocModes {
+		// espresso: Espresso batch authentication requires Ecotone (espresso_time >= ecotone_time,
+		// enforced by rollup.Config.Check), so Espresso alloc types have no pre-Ecotone modes.
+		if allocType.IsEspresso() && mode == genesis.L2AllocsDelta {
+			continue
+		}
 		wg.Add(1)
 		go func(mode genesis.L2AllocsMode) {
 			defer wg.Done()
@@ -404,6 +409,9 @@ func initAllocType(root string, allocType AllocType) error {
 					Logger:                lgr,
 					StateWriter:           pipeline.NoopStateWriter(),
 					DeployMockSP1Verifier: true,
+					// espresso: the DeployEspresso script has no forge (runWithBytes) entrypoint yet,
+					// so Espresso alloc types deploy on the Go script host.
+					UseScriptHost: allocType.IsEspresso(),
 				},
 			); err != nil {
 				panic(fmt.Errorf("failed to apply pipeline: %w", err))

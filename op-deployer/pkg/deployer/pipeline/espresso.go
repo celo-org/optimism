@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -68,6 +69,10 @@ func DeployEspresso(env *Env, intent *state.Intent, st *state.State, chainID com
 		return fmt.Errorf("shared OP Stack ProxyAdmin not deployed for chain %s", chainID.Hex())
 	}
 
+	// DeployEspresso.s.sol has no runWithBytes entrypoint, so it cannot run via forge.
+	if env.L1ScriptHost == nil {
+		return errors.New("deploying Espresso contracts requires the script host; forge deployments are not supported yet")
+	}
 	eo, err := opcm.DeployEspresso(env.L1ScriptHost, opcm.DeployEspressoInput{
 		NitroEnclaveVerifier: nitroEnclaveVerifierAddress,
 		EspressoBatcher:      chainIntent.EspressoBatcher,
