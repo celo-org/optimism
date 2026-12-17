@@ -331,6 +331,16 @@ func (h *pairTestHarness) broadcastMarkers() []byte {
 	return markers
 }
 
+// requireSerialPairReceipts checks the receipts of a successful serial pair: the batcher
+// reads the first leg's status and both legs' block numbers.
+func requireSerialPairReceipts(t *testing.T, r1, r2 *types.Receipt) {
+	require.NotNil(t, r1)
+	require.NotNil(t, r2)
+	require.Equal(t, types.ReceiptStatusSuccessful, r1.Status)
+	require.Positive(t, r2.BlockNumber.Cmp(r1.BlockNumber),
+		"the second leg is broadcast only after the first mined")
+}
+
 // requireFollowUpNonce sends one more tx and checks the nonce it gets: a serial pair that
 // fails must leave no gap behind it.
 func requireFollowUpNonce(t *testing.T, h *pairTestHarness, want uint64) {
@@ -353,10 +363,26 @@ func TestSendSerialPair_Success(t *testing.T) {
 
 	require.NoError(t, r1.Err)
 	require.NoError(t, r2.Err)
+	requireSerialPairReceipts(t, r1.Receipt, r2.Receipt)
 	require.Equal(t, pairBaseNonce, r1.Nonce)
 	require.Equal(t, pairBaseNonce+1, r2.Nonce)
 	require.Equal(t, []byte{1, 2}, h.broadcastMarkers())
 	require.Empty(t, h.noopsAt())
+}
+
+// TestSendSerialPair_Closed: a closed manager refuses the pair at once, with nothing
+// prepared or broadcast, rather than retrying preparation until prepare gives up.
+func TestSendSerialPair_Closed(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{})
+	h.mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r1, r2 := sendSerialPair(ctx, h.mgr, pairCandidate(1), pairCandidate(2))
+
+	require.ErrorIs(t, r1.Err, ErrClosed)
+	require.ErrorIs(t, r2.Err, ErrClosed)
+	require.Empty(t, h.broadcastMarkers())
 }
 
 // TestSendSerialPair_SecondLegWaitsForFirstToConfirm: the second leg is not broadcast
@@ -511,6 +537,7 @@ func TestQueue_SendSerialPair(t *testing.T) {
 	r1, r2 := <-ch1, <-ch2
 	require.NoError(t, r1.Err)
 	require.NoError(t, r2.Err)
+	requireSerialPairReceipts(t, r1.Receipt, r2.Receipt)
 	require.Equal(t, 10, r1.ID)
 	require.Equal(t, 11, r2.ID)
 	require.Equal(t, []byte{1, 2}, h.broadcastMarkers())
