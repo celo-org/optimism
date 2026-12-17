@@ -17,7 +17,11 @@ permissions:
   contents: read
 
 env:
-  GO_PACKAGES: ./op-node/... ./op-batcher/... ./op-service/... ./op-core/... ./op-alt-da/... ./op-chain-ops/addresses/... ./op-chain-ops/cmd/check-cgtv2/... ./op-chain-ops/foundry/... ./op-chain-ops/genesis/... ./op-chain-ops/script/... ./op-chain-ops/solc/... ./op-chain-ops/srcmap/... ./espresso/... ./packages/contracts-bedrock/scripts/checks/...
+  # espresso: tests cover only the top-level espresso package. The Espresso e2e harness packages
+  # need forge artifacts and a devnet at test time, so they run in espresso-e2e-tests.yaml and
+  # espresso-devnet-tests.yaml; GO_LINT_PACKAGES still lints them.
+  GO_PACKAGES: ./op-node/... ./op-batcher/... ./op-service/... ./op-core/... ./op-alt-da/... ./op-chain-ops/addresses/... ./op-chain-ops/cmd/check-cgtv2/... ./op-chain-ops/foundry/... ./op-chain-ops/genesis/... ./op-chain-ops/script/... ./op-chain-ops/solc/... ./op-chain-ops/srcmap/... ./espresso ./packages/contracts-bedrock/scripts/checks/...
+  GO_LINT_PACKAGES: ./op-node/... ./op-batcher/... ./op-service/... ./op-core/... ./op-alt-da/... ./op-chain-ops/addresses/... ./op-chain-ops/cmd/check-cgtv2/... ./op-chain-ops/foundry/... ./op-chain-ops/genesis/... ./op-chain-ops/script/... ./op-chain-ops/solc/... ./op-chain-ops/srcmap/... ./espresso/... ./packages/contracts-bedrock/scripts/checks/...
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -90,8 +94,8 @@ jobs:
       - name: Lint
         run: |
           # shellcheck disable=SC2086 # one package per word
-          ./linter/bin/op-golangci-lint run $GO_PACKAGES
-      # Type-checks the packages outside GO_PACKAGES, including their tests.
+          ./linter/bin/op-golangci-lint run $GO_LINT_PACKAGES
+      # Type-checks the packages outside GO_LINT_PACKAGES, including their tests.
       - name: Vet
         run: go vet ./...
       - name: Check go.mod is tidy

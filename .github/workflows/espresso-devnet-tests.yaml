@@ -46,10 +46,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up mise (forge, cast, go, just, jq)
+      - name: Set up mise (forge, cast, go, just, jq, yq)
         uses: jdx/mise-action@v2
         with:
-          install_args: go just jq forge cast
+          install_args: go just jq yq forge cast
+
+      # op-core/superchain/bundle embeds this generated, gitignored zip; every Go
+      # package that reaches op-deployer needs it to compile. The devnet-test job
+      # has no submodules or mise, so it gets the zip as an artifact.
+      - name: Build superchain-configs.zip
+        run: mise exec -- just build-superchain-go
 
       # Every forge build input is in the cache key: library revisions
       # (submodule commits, which .gitmodules does not track), the test/
@@ -86,6 +92,14 @@ jobs:
             espresso/deployment/l1-config/
             espresso/deployment/l2-config/
             espresso/deployment/deployer/
+          retention-days: 1
+
+      - name: Upload superchain-configs.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: superchain-configs
+          path: op-core/superchain/bundle/superchain-configs.zip
+          if-no-files-found: error
           retention-days: 1
 
       - name: Upload devnet images
@@ -149,6 +163,12 @@ jobs:
         with:
           name: devnet-deployment
           path: espresso/deployment/
+
+      - name: Download superchain-configs.zip
+        uses: actions/download-artifact@v4
+        with:
+          name: superchain-configs
+          path: op-core/superchain/bundle/
 
       - name: Download devnet images
         uses: actions/download-artifact@v4

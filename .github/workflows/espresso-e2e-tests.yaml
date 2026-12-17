@@ -41,7 +41,7 @@ jobs:
           # espresso-devnet-tests.yaml instead.
           - group: core
             needs_prestate: false
-            tests: "TestE2eDevnetWithEspressoSimpleTransactions|TestE2eDevnetWithEspressoAndAltDaSimpleTransactions|TestE2eDevnetWithoutEspressoSimpleTransaction|TestE2eDevnetWithoutAuthenticatingBatches|TestStatelessBatcher|TestAnsiEscapeCodeLineReader|TestEspressoDevNodeLogEntry|TestEspressoDeployedContractLogEntryReader|TestE2eDevnetWithInvalidAttestation|TestE2eDevnetWithUnattestedBatcherKey|TestE2eDevnetWithEspressoAndEnclaveSimpleTransactions"
+            tests: "TestE2eDevnetWithEspressoSimpleTransactions|TestE2eDevnetWithEspressoAndAltDaSimpleTransactions|TestE2eDevnetWithoutEspressoSimpleTransaction|TestE2eDevnetWithoutAuthenticatingBatches|TestStatelessBatcher|TestAnsiEscapeCodeLineReader|TestEspressoDevNodeLogEntry|TestEspressoDeployedContractLogEntryReader|TestE2eDevnetWithInvalidAttestation|TestE2eDevnetWithUnattestedBatcherKey|TestE2eDevnetWithEspressoAndEnclaveSimpleTransactions|TestEspressoStartHeightWaitsForUsableLatestHeader"
           - group: integrity
             needs_prestate: false
             tests: "TestSequencerFeedConsistency|TestSequencerFeedConsistencyWithAttackOnEspresso|TestDeterministicDerivationExecutionStateWithInvalidTransaction|TestValidEspressoTransactionCreation|TestConfirmationIntegrityWithReorgs"
@@ -66,6 +66,11 @@ jobs:
 
       - name: Set up mise (forge, go, just, ...)
         uses: jdx/mise-action@v2
+
+      # op-core/superchain/bundle embeds this generated, gitignored zip; every Go
+      # package that reaches op-deployer needs it to compile.
+      - name: Build superchain-configs.zip
+        run: mise exec -- just build-superchain-go
 
       # Every forge build input is in the cache key: library revisions
       # (submodule commits, which .gitmodules does not track), the test/
