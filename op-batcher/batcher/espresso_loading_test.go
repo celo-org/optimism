@@ -291,14 +291,14 @@ func TestEspressoLoadingRecoversCanonicalCursor(t *testing.T) {
 			buffered := 0
 			switch scenario {
 			case "pruned empty":
-				require.NoError(t, batcher.channelMgr.AddL2Block(block12))
+				require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block12)))
 				wantTip = block12.Hash()
 			case "same-height replacement":
 				_, replaced := newEspressoLoadingBatch(t, batcher, 12, common.Hash{0xff})
-				require.NoError(t, batcher.channelMgr.AddL2Block(replaced))
+				require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(replaced)))
 				batcher.channelMgr.PruneSafeBlocks(1)
 			case "buffered unsafe":
-				require.NoError(t, batcher.channelMgr.AddL2Block(block13))
+				require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block13)))
 				require.NoError(t, batcher.channelMgr.ensureChannelWithSpace(status.HeadL1.ID()))
 				require.NoError(t, batcher.channelMgr.processBlocks())
 				require.Zero(t, batcher.channelMgr.pendingBlocks())
@@ -330,7 +330,7 @@ func TestEspressoLoadingLoopPublishesWhileOutOfSync(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			batcher, streamer, status := newEspressoLoadingTest(t)
 			_, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-			require.NoError(t, batcher.channelMgr.AddL2Block(block11))
+			require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block11)))
 			batch12, _ := newEspressoLoadingBatch(t, batcher, 12, block11.Hash())
 			streamer.batches = []*derivation.EspressoBatch{batch12}
 			previousL1 := status.CurrentL1
@@ -399,7 +399,7 @@ func TestEspressoLoadingLoopClearsRejectedBatches(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			batcher, streamer, status := newEspressoLoadingTest(t)
 			_, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-			require.NoError(t, batcher.channelMgr.AddL2Block(block11))
+			require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block11)))
 			parent := block11.Hash()
 			if scenario == "channel manager reorg" {
 				parent = common.Hash{0xff}
@@ -428,7 +428,7 @@ func TestEspressoLoadBatchResetReleasesStreamer(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			batcher, streamer, status := newEspressoLoadingTest(t)
 			_, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
-			require.NoError(t, batcher.channelMgr.AddL2Block(block11))
+			require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block11)))
 			parent := block11.Hash()
 			if scenario == "channel manager reorg" {
 				parent = common.Hash{0xff}
@@ -611,7 +611,7 @@ func TestEspressoPendingResetInvalidatesLoadingAndReconciliation(t *testing.T) {
 func TestEspressoReconciliationHoldsStreamerLock(t *testing.T) {
 	batcher, _, status := newEspressoLoadingTestBatcher(t)
 	_, block12 := newEspressoLoadingBatch(t, batcher, 12, common.Hash{11})
-	require.NoError(t, batcher.channelMgr.AddL2Block(block12))
+	require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block12)))
 	position := newLoadingBarrier()
 	streamer := &gatedLoadingStreamer{onPosition: position.wait}
 	batcher.espressoSession = &espressoSession{streamer: streamer}

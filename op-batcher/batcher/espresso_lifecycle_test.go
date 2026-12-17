@@ -12,9 +12,9 @@ import (
 	taggedbase64 "github.com/EspressoSystems/espresso-network/sdks/go/tagged-base64"
 	espressoCommon "github.com/EspressoSystems/espresso-network/sdks/go/types"
 	"github.com/EspressoSystems/espresso-streamers/op/derivation"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/log"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 
@@ -23,7 +23,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/clock"
 	opcrypto "github.com/ethereum-optimism/optimism/op-service/crypto"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
-	opmetrics "github.com/ethereum-optimism/optimism/op-service/metrics"
+	metricstest "github.com/ethereum-optimism/optimism/op-service/metrics/test"
 	"github.com/ethereum-optimism/optimism/op-service/signer"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 )
@@ -149,7 +149,7 @@ func TestEspressoSubmitterUsesInjectedLogger(t *testing.T) {
 // espressoInFlightGauge reads the exported Prometheus series, rather than a test spy.
 func espressoInFlightGauge(t *testing.T, metr *metrics.Metrics) float64 {
 	t.Helper()
-	return opmetrics.NewMetricChecker(t, metr.Registry()).
+	return metricstest.NewMetricChecker(t, metr.Registry()).
 		FindByName("op_batcher_test_espresso_transactions_in_flight").FindByLabels(nil).Gauge.GetValue()
 }
 
@@ -686,7 +686,7 @@ func newQueueRetryBatcher(t *testing.T) (*BatchSubmitter, []string) {
 	}, nil)
 	hashes := make([]string, 0, 2)
 	for _, block := range []*types.Block{block11, block12} {
-		endpoints.ethClient.Mock.On("BlockByNumber", block.Number()).Return(block, nil)
+		endpoints.ethClient.Mock.On("PayloadByNumber", block.NumberU64()).Return(blockAsPayloadEnv(t, block), new(error))
 		batch, err := derivation.BlockToEspressoBatch(batcher.RollupConfig, block)
 		require.NoError(t, err)
 		tx, err := batch.ToEspressoTransaction(t.Context(), bigs.Uint64Strict(batcher.RollupConfig.L2ChainID), batcher.Espresso.ChainSigner)

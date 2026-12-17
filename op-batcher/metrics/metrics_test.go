@@ -59,7 +59,7 @@ func TestPublishGateMetric(t *testing.T) {
 	for _, current := range PublishGateStates {
 		metrics.RecordPublishGateState(current)
 
-		gate := opmetrics.NewMetricChecker(t, metrics.Registry()).FindByName("op_batcher_test_publish_gate")
+		gate := metricstest.NewMetricChecker(t, metrics.Registry()).FindByName("op_batcher_test_publish_gate")
 		for _, state := range PublishGateStates {
 			record := gate.FindByLabels(map[string]string{"state": string(state)})
 			want := 0.0

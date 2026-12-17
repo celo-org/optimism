@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/ethereum/go-ethereum/log"
 )
 
 // safeTestRecorder is a thread-safe slog.Handler that captures records for
@@ -81,9 +79,9 @@ func attrValue(r slog.Record, key string) any {
 	return v
 }
 
-func newCapturingLogger() (log.Logger, *safeTestRecorder) {
+func newCapturingLogger() (Logger, *safeTestRecorder) {
 	rec := new(safeTestRecorder)
-	return log.NewLogger(rec), rec
+	return NewLogger(rec), rec
 }
 
 func TestRepeatStateLogger_FirstWarnEmitsThenSuppresses(t *testing.T) {

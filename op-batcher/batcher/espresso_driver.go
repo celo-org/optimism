@@ -19,6 +19,7 @@ import (
 	opcrypto "github.com/ethereum-optimism/optimism/op-service/crypto"
 	"github.com/ethereum-optimism/optimism/op-service/dial"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
+	oplog "github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum-optimism/optimism/op-service/txmgr"
 )
 
@@ -81,20 +82,23 @@ func (a *batcherL1Adapter) CallContract(ctx context.Context, call ethereum.CallM
 	return a.L1Client.CallContract(ctx, call, blockNumber)
 }
 
-// batcherL2Adapter wraps the batcher's L2 eth client to implement espresso.L2Client.
+// batcherL2Adapter wraps the batcher's L2 payload source to implement espresso.L2Client.
 // The streamer uses it once, at construction, to resolve the block hash of the
-// batch position it is anchored to. dial.EthClientInterface exposes no
-// header-only accessor, so this fetches the full block and takes its hash.
+// batch position it is anchored to. dial.PayloadSource exposes no header-only
+// accessor, so this fetches the full payload and takes its block hash.
 type batcherL2Adapter struct {
-	EthClient dial.EthClientInterface
+	PayloadSource dial.PayloadSource
 }
 
 func (a *batcherL2Adapter) HeaderHashByNumber(ctx context.Context, number *big.Int) (common.Hash, error) {
-	block, err := a.EthClient.BlockByNumber(ctx, number)
+	if !number.IsUint64() {
+		return common.Hash{}, fmt.Errorf("block number %v out of range", number)
+	}
+	envelope, err := a.PayloadSource.PayloadByNumber(ctx, number.Uint64())
 	if err != nil {
 		return common.Hash{}, err
 	}
-	return block.Hash(), nil
+	return envelope.ExecutionPayload.BlockHash, nil
 }
 
 // setupEspressoStreamer constructs the Espresso streamer for a BatchSubmitter that
@@ -125,9 +129,9 @@ func (l *BatchSubmitter) setupEspressoStreamer(ctx context.Context) (*espressoSt
 		return nil, err
 	}
 
-	ethClient, err := l.EndpointProvider.EthClient(ctx)
+	payloadSource, err := l.EndpointProvider.PayloadSource(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("getting the L2 eth client for the Espresso streamer: %w", err)
+		return nil, fmt.Errorf("getting the L2 payload source for the Espresso streamer: %w", err)
 	}
 
 	// Convert typed nil pointer to untyped nil interface to avoid typed-nil interface panic
@@ -145,14 +149,14 @@ func (l *BatchSubmitter) setupEspressoStreamer(ctx context.Context) (*espressoSt
 		streamerCtx,
 		l.Espresso.Client,
 		&batcherL1Adapter{L1Client: l.L1Client},
-		&batcherL2Adapter{EthClient: ethClient},
+		&batcherL2Adapter{PayloadSource: payloadSource},
 		lightClientIface,
 		l.batchAuth.addr,
 		bigs.Uint64Strict(l.RollupConfig.L2ChainID),
 		derivation.CreateEspressoBatchUnmarshaler(),
 		l.getSyncStatus,
 		l.Config.Espresso.PollInterval,
-		l.Log,
+		oplog.ToGeth(l.Log),
 		l.Config.Espresso.CaffeinationHeightEspresso,
 		anchor.Number,
 	)

@@ -3,8 +3,6 @@ package log
 import (
 	"sync"
 	"time"
-
-	"github.com/ethereum/go-ethereum/log"
 )
 
 // RepeatStateReminderInterval is how often a long-running degraded state
@@ -47,7 +45,7 @@ func NewRepeatStateLogger() *RepeatStateLogger {
 // counted; once the interval has elapsed a single reminder warn is emitted
 // with the cumulative occurrence count and the total duration since the state
 // became active.
-func (r *RepeatStateLogger) Warn(l log.Logger, key, msg string, ctx ...any) {
+func (r *RepeatStateLogger) Warn(l Logger, key, msg string, ctx ...any) {
 	now := r.clock()
 	r.mu.Lock()
 	e, active := r.states[key]
@@ -74,7 +72,7 @@ func (r *RepeatStateLogger) Warn(l log.Logger, key, msg string, ctx ...any) {
 // info-level recovery log is emitted summarising the duration and total
 // occurrences. Calling Clear when the state is not active is a no-op, so it is
 // safe to call on every successful tick of the loop.
-func (r *RepeatStateLogger) Clear(l log.Logger, key, recoveryMsg string, ctx ...any) {
+func (r *RepeatStateLogger) Clear(l Logger, key, recoveryMsg string, ctx ...any) {
 	r.mu.Lock()
 	e, active := r.states[key]
 	delete(r.states, key)

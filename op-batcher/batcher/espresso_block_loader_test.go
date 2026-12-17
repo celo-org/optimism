@@ -24,12 +24,12 @@ import (
 	opcrypto "github.com/ethereum-optimism/optimism/op-service/crypto"
 	"github.com/ethereum-optimism/optimism/op-service/dial"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	oplog "github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum-optimism/optimism/op-service/signer"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,7 +76,7 @@ func newResetRPCTest(t *testing.T) (*BatchSubmitter, *reanchorTestStreamer, <-ch
 	batcher.Config.NetworkTimeout = time.Second
 	batcher.espressoClearEpoch = 7
 	batcher.channelMgr.l1OriginLastSubmittedChannel = eth.BlockID{Number: 30, Hash: common.Hash{30}}
-	require.NoError(t, batcher.channelMgr.AddL2Block(newMiniL2Block(0)))
+	require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(newMiniL2Block(0))))
 	streamer := &reanchorTestStreamer{}
 	batcher.espressoSession = &espressoSession{streamer: streamer}
 	requests := make(chan context.Context, 4)
@@ -241,7 +241,7 @@ func TestEnqueueBlocksReorgClearsState(t *testing.T) {
 		L1Origin: eth.BlockID{Number: 50, Hash: common.Hash{0x50}},
 	}
 	orphaned := newMiniL2BlockWithChainIDAndNumberParent(0, batcher.RollupConfig.L2ChainID, big.NewInt(101), safe.Hash)
-	require.NoError(t, batcher.channelMgr.AddL2Block(orphaned))
+	require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(orphaned)))
 	loader := &BlockLoader{
 		batcher:        batcher,
 		queuedBlocks:   []eth.L2BlockRef{{Number: 101, Hash: orphaned.Hash()}},
@@ -249,7 +249,7 @@ func TestEnqueueBlocksReorgClearsState(t *testing.T) {
 	}
 	// This otherwise valid block extends a replacement for our queued tip.
 	mismatching := newMiniL2BlockWithChainIDAndNumberParent(0, batcher.RollupConfig.L2ChainID, big.NewInt(102), common.Hash{0xff})
-	endpoints.ethClient.ExpectBlockByNumber(mismatching.Number(), mismatching, nil)
+	endpoints.ethClient.ExpectPayloadByNumber(mismatching.NumberU64(), blockAsPayloadEnv(t, mismatching), nil)
 	endpoints.rollupClient.ExpectSyncStatus(&eth.SyncStatus{
 		HeadL1:      eth.L1BlockRef{Number: 60},
 		LocalSafeL2: safe,
@@ -323,7 +323,7 @@ func TestEspressoSyncChannelManagerReportsOutOfSync(t *testing.T) {
 func TestEspressoSyncChannelManagerRejectsStaleEpoch(t *testing.T) {
 	l, _ := setup(t, nil)
 	block := newMiniL2BlockWithChainIDAndNumberParent(0, l.RollupConfig.L2ChainID, big.NewInt(20), common.Hash{})
-	require.NoError(t, l.channelMgr.AddL2Block(block))
+	require.NoError(t, l.channelMgr.AddL2Block(mustPayloadFromGeth(block)))
 	streamer := &reanchorTestStreamer{}
 	l.espressoSession = &espressoSession{streamer: streamer}
 	l.espressoClearEpoch = 1
@@ -430,7 +430,7 @@ func TestEspressoClearStateUsesOneSyncSnapshot(t *testing.T) {
 				HeadL1:      eth.L1BlockRef{Number: 20},
 				LocalSafeL2: scenario.localSafe,
 			}, nil)
-			require.NoError(t, batcher.channelMgr.AddL2Block(newMiniL2Block(0)))
+			require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(newMiniL2Block(0))))
 
 			batcher.clearState(t.Context())
 
@@ -593,10 +593,10 @@ func TestEnqueueBlocksResumesAfterFetchFailure(t *testing.T) {
 		// Only register the successful prefix for this attempt, so fetching
 		// height 14 early or resubmitting height 12 is an unexpected RPC call.
 		for i := start; i < wantQueued; i++ {
-			endpoints.ethClient.ExpectBlockByNumber(blocks[i].Number(), blocks[i], nil)
+			endpoints.ethClient.ExpectPayloadByNumber(blocks[i].NumberU64(), blockAsPayloadEnv(t, blocks[i]), nil)
 		}
 		if wantQueued == 2 {
-			endpoints.ethClient.ExpectBlockByNumber(blocks[2].Number(), nil, errors.New("transient fetch failure"))
+			endpoints.ethClient.ExpectPayloadByNumber(blocks[2].NumberU64(), nil, errors.New("transient fetch failure"))
 		}
 		next, action := loader.nextBlockRange(status)
 		require.Equal(t, EnqueueBlockAction(ActionEnqueue), action)

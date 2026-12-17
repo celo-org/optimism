@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net/http"
 	"strings"
 	"sync"
@@ -19,12 +18,12 @@ import (
 	tagged_base64 "github.com/EspressoSystems/espresso-network/sdks/go/tagged-base64"
 	espressoCommon "github.com/EspressoSystems/espresso-network/sdks/go/types"
 	"github.com/EspressoSystems/espresso-streamers/op/derivation"
+	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
@@ -659,8 +658,14 @@ func (l *BatchSubmitter) espressoLoadBatch(ctx context.Context, status *eth.Sync
 	l.Log.Info("Received block from Espresso",
 		"blockNr", block.NumberU64(), "blockHash", block.Hash(), "parentHash", block.ParentHash())
 
+	payload, err := eth.BlockAsPayload(block, l.RollupConfig)
+	if err != nil {
+		l.Log.Error("failed to convert Espresso block to payload", "err", err)
+		return espressoLoadReset
+	}
+
 	l.channelMgrMutex.Lock()
-	err = l.channelMgr.AddL2Block(block)
+	err = l.channelMgr.AddL2Block(payload)
 	l.channelMgrMutex.Unlock()
 	if err != nil {
 		l.Log.Error("failed to add L2 block to channel manager", "err", err)
@@ -973,7 +978,7 @@ func (l *BatchSubmitter) espressoBatchQueueingLoop(ctx context.Context, wg *sync
 }
 
 func (l *BatchSubmitter) fetchBlock(ctx context.Context, blockNumber uint64) (*types.Block, error) {
-	l2Client, err := l.EndpointProvider.EthClient(ctx)
+	l2Client, err := l.EndpointProvider.PayloadSource(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("getting L2 client: %w", err)
 	}
@@ -981,12 +986,12 @@ func (l *BatchSubmitter) fetchBlock(ctx context.Context, blockNumber uint64) (*t
 	cCtx, cancel := context.WithTimeout(ctx, l.Config.NetworkTimeout)
 	defer cancel()
 
-	block, err := l2Client.BlockByNumber(cCtx, new(big.Int).SetUint64(blockNumber))
+	envelope, err := l2Client.PayloadByNumber(cCtx, blockNumber)
 	if err != nil {
 		return nil, fmt.Errorf("getting L2 block: %w", err)
 	}
 
-	return block, nil
+	return envelopeToBlock(envelope)
 }
 
 // resolveTEEVerifierAddress queries the BatchAuthenticator contract to get the

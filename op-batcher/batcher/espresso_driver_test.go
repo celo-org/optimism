@@ -72,7 +72,10 @@ func newEspressoLifecycleTestBatcher(t *testing.T) *BatchSubmitter {
 	batcher.Espresso.LightClient = lightClient
 
 	block := types.NewBlockWithHeader(&types.Header{Number: big.NewInt(1)})
-	endpoints.ethClient.Mock.On("BlockByNumber", big.NewInt(1)).Return(block, nil)
+	// The streamer's anchor lookup only reads the block hash.
+	endpoints.ethClient.Mock.On("PayloadByNumber", uint64(1)).Return(&eth.ExecutionPayloadEnvelope{
+		ExecutionPayload: &eth.ExecutionPayload{BlockNumber: 1, BlockHash: block.Hash()},
+	}, new(error))
 	endpoints.rollupClient.Mock.On("SyncStatus").Return(&eth.SyncStatus{
 		HeadL1: eth.L1BlockRef{Number: genesisL1Origin},
 		LocalSafeL2: eth.L2BlockRef{
@@ -135,11 +138,11 @@ func TestStopBatchSubmittingDropsEspressoSession(t *testing.T) {
 // stalledAnchorClient exposes the context that NewStreamer passes through the
 // L2 adapter, then stalls until that context expires or its parent is canceled.
 type stalledAnchorClient struct {
-	dial.EthClientInterface
+	dial.PayloadSource
 	calls chan context.Context
 }
 
-func (c *stalledAnchorClient) BlockByNumber(ctx context.Context, _ *big.Int) (*types.Block, error) {
+func (c *stalledAnchorClient) PayloadByNumber(ctx context.Context, _ uint64) (*eth.ExecutionPayloadEnvelope, error) {
 	c.calls <- ctx
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -147,10 +150,10 @@ func (c *stalledAnchorClient) BlockByNumber(ctx context.Context, _ *big.Int) (*t
 
 type anchorEndpointProvider struct {
 	dial.L2EndpointProvider
-	client dial.EthClientInterface
+	client dial.PayloadSource
 }
 
-func (p *anchorEndpointProvider) EthClient(context.Context) (dial.EthClientInterface, error) {
+func (p *anchorEndpointProvider) PayloadSource(context.Context) (dial.PayloadSource, error) {
 	return p.client, nil
 }
 
