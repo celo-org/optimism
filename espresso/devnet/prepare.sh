@@ -58,6 +58,10 @@ echo "Building op-deployer and dasel..."
 GOBIN="${BIN_DIR}" go install github.com/tomwright/dasel/v2/cmd/dasel@v2.8.1
 OP_DEPLOYER="${BIN_DIR}/op-deployer"
 DASEL="${BIN_DIR}/dasel"
+# The Espresso deploy stage runs only on the Go script host, which also reads
+# forge-artifacts alone, not forge's compile cache. The anvil contracts have
+# nothing to verify against.
+export DEPLOYER_USE_FORGE=false DEPLOYER_NO_VERIFY=true
 
 ESPRESSO_ALLOCS="${ESPRESSO_DIR}/environment/allocs.json"
 
@@ -96,6 +100,13 @@ jq -r 'to_entries[] | .key as $address | (.value.state.storage // {}) | to_entri
         anvil_rpc anvil_setStorageAt "${address}" "${slot}" "${value}"
     done
 
+# The anvil L1 reuses Sepolia's chain ID, so op-deployer refuses its mock SP1
+# verifier there but expects Sepolia's release verifier, which anvil lacks.
+# The stateless accept-all mock is seeded at a fixed address instead.
+MOCK_SP1_VERIFIER_ADDRESS=0x00000000000000000000000000000000000005e1
+anvil_rpc anvil_setCode "${MOCK_SP1_VERIFIER_ADDRESS}" \
+    "$(jq -r .deployedBytecode.object "${OP_ROOT}/packages/contracts-bedrock/forge-artifacts/MockSP1Verifier.sol/MockSP1Verifier.json")"
+
 anvil_rpc anvil_setBalance "${OPERATOR_ADDRESS}" 0x100000000000000000000000000000000000
 anvil_rpc anvil_setBalance "${PROPOSER_ADDRESS}" 0x100000000000000000000000000000000000
 
@@ -115,8 +126,9 @@ anvil_rpc anvil_setBalance "${PROPOSER_ADDRESS}" 0x10000000000000000000000000000
     --superchain-proxy-admin="$(jq -r .proxyAdminAddress "${DEPLOYER_DIR}/bootstrap_superchain.json")" \
     --upgrade-controller="${OPERATOR_ADDRESS}" \
     --challenger="${OPERATOR_ADDRESS}" \
-    --proof-maturity-delay-seconds=12 \
-    --dispute-game-finality-delay-seconds=6 \
+    --sp1-verifier-address="${MOCK_SP1_VERIFIER_ADDRESS}" \
+    --min-proof-maturity-delay-seconds=12 \
+    --min-dispute-game-finality-delay-seconds=6 \
     --outfile="${DEPLOYER_DIR}/bootstrap_implementations.json"
 
 "${OP_DEPLOYER}" init \
