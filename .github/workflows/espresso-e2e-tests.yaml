@@ -83,12 +83,14 @@ jobs:
         id: forge-cache
         uses: actions/cache@v4
         with:
-          # forge's compile cache too: op-deployer's forge runs read it, and
-          # a cache hit skips the compile that would write it.
+          # The compile cache and build infos too: op-deployer's forge runs
+          # need both to skip compiling, and a cache hit skips the compile
+          # that would write them.
           path: |
             packages/contracts-bedrock/forge-artifacts
             packages/contracts-bedrock/cache
-          key: forge-build-${{ steps.forge-inputs.outputs.submodules }}-${{ hashFiles('mise.toml', 'packages/contracts-bedrock/foundry.toml', 'packages/contracts-bedrock/src/**/*.sol', 'packages/contracts-bedrock/interfaces/**/*.sol', 'packages/contracts-bedrock/scripts/**/*.sol', 'packages/contracts-bedrock/test/**/*.sol', '.gitmodules') }}
+            packages/contracts-bedrock/artifacts
+          key: forge-build-v2-${{ steps.forge-inputs.outputs.submodules }}-${{ hashFiles('mise.toml', 'packages/contracts-bedrock/foundry.toml', 'packages/contracts-bedrock/src/**/*.sol', 'packages/contracts-bedrock/interfaces/**/*.sol', 'packages/contracts-bedrock/scripts/**/*.sol', 'packages/contracts-bedrock/test/**/*.sol', '.gitmodules') }}
 
       - name: Compile contracts
         if: steps.forge-cache.outputs.cache-hit != 'true'
