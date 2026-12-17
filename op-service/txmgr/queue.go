@@ -103,7 +103,9 @@ func (q *Queue[T]) SendPair(firstID T, first TxCandidate, firstCh chan TxReceipt
 //
 // Exactly one receipt is forwarded on each receipt channel. Like Send, this
 // blocks while the queue is at its maxPending limit, and a pair failure
-// cancels the queue's shared error group.
+// cancels the queue's shared error group. Unlike SendPair, the caller must not
+// queue another tx until both receipts have arrived, for the reason given on
+// TxManager.SendSerialPairAsync.
 func (q *Queue[T]) SendSerialPair(firstID T, first TxCandidate, firstCh chan TxReceipt[T], secondID T, second TxCandidate, secondCh chan TxReceipt[T]) {
 	q.sendPairInSlot(firstID, firstCh, secondID, secondCh, func(ctx context.Context, r1, r2 chan SendResponse) {
 		q.txMgr.SendSerialPairAsync(ctx, first, second, r1, r2) // nonces for both legs assigned synchronously, in order
