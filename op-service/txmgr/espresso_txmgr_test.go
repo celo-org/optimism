@@ -2,6 +2,7 @@ package txmgr
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/log"
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 	"github.com/ethereum-optimism/optimism/op-service/txmgr/metrics"
@@ -306,4 +308,238 @@ func TestQueue_SendPair_Pipelines(t *testing.T) {
 	// The third pair's nonces continue the sequence, assigned only after
 	// admission.
 	require.Equal(t, nonceSeq(numTxs+2), cachedNonces())
+}
+
+func sendSerialPair(ctx context.Context, mgr *SimpleTxManager, first, second TxCandidate) (SendResponse, SendResponse) {
+	ch1 := make(chan SendResponse, 1)
+	ch2 := make(chan SendResponse, 1)
+	mgr.SendSerialPairAsync(ctx, first, second, ch1, ch2)
+	return <-ch1, <-ch2
+}
+
+// broadcastMarkers returns the first data byte of every broadcast tx that carries data,
+// in broadcast order.
+func (h *pairTestHarness) broadcastMarkers() []byte {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var markers []byte
+	for _, tx := range h.broadcasts {
+		if len(tx.Data()) > 0 {
+			markers = append(markers, tx.Data()[0])
+		}
+	}
+	return markers
+}
+
+// requireSerialPairReceipts checks the receipts of a successful serial pair: the batcher
+// reads the first leg's status and both legs' block numbers.
+func requireSerialPairReceipts(t *testing.T, r1, r2 *types.Receipt) {
+	require.NotNil(t, r1)
+	require.NotNil(t, r2)
+	require.Equal(t, types.ReceiptStatusSuccessful, r1.Status)
+	require.Positive(t, r2.BlockNumber.Cmp(r1.BlockNumber),
+		"the second leg is broadcast only after the first mined")
+}
+
+// requireFollowUpNonce sends one more tx and checks the nonce it gets: a serial pair that
+// fails must leave no gap behind it.
+func requireFollowUpNonce(t *testing.T, h *pairTestHarness, want uint64) {
+	ch := make(chan SendResponse, 1)
+	h.mgr.SendAsync(context.Background(), pairCandidate(3), ch)
+	r := <-ch
+	require.NoError(t, r.Err)
+	require.Equal(t, want, r.Nonce)
+}
+
+// TestSendSerialPair_Success: both legs mine, with consecutive nonces in argument order,
+// and the first leg is broadcast before the second.
+func TestSendSerialPair_Success(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{
+		1: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+		2: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+	})
+
+	r1, r2 := sendSerialPair(context.Background(), h.mgr, pairCandidate(1), pairCandidate(2))
+
+	require.NoError(t, r1.Err)
+	require.NoError(t, r2.Err)
+	requireSerialPairReceipts(t, r1.Receipt, r2.Receipt)
+	require.Equal(t, pairBaseNonce, r1.Nonce)
+	require.Equal(t, pairBaseNonce+1, r2.Nonce)
+	require.Equal(t, []byte{1, 2}, h.broadcastMarkers())
+	require.Empty(t, h.noopsAt())
+}
+
+// TestSendSerialPair_Closed: a closed manager refuses the pair at once, with nothing
+// prepared or broadcast, rather than retrying preparation until prepare gives up.
+func TestSendSerialPair_Closed(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{})
+	h.mgr.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r1, r2 := sendSerialPair(ctx, h.mgr, pairCandidate(1), pairCandidate(2))
+
+	require.ErrorIs(t, r1.Err, ErrClosed)
+	require.ErrorIs(t, r2.Err, ErrClosed)
+	require.Empty(t, h.broadcastMarkers())
+}
+
+// TestSendSerialPair_SecondLegWaitsForFirstToConfirm: the second leg is not broadcast
+// while the first is pending, and is broadcast once the first mines.
+func TestSendSerialPair_SecondLegWaitsForFirstToConfirm(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{
+		1: {}, // accepted, mined below by the test
+		2: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+	})
+	h.mgr.cfg.ResubmissionTimeout.Store(int64(time.Minute)) // keep leg 1 at one hash
+
+	ch1 := make(chan SendResponse, 1)
+	ch2 := make(chan SendResponse, 1)
+	h.mgr.SendSerialPairAsync(context.Background(), pairCandidate(1), pairCandidate(2), ch1, ch2)
+
+	require.Eventually(t, func() bool { return len(h.broadcastMarkers()) > 0 }, 5*time.Second, 10*time.Millisecond)
+	require.Never(t, func() bool { return slices.Contains(h.broadcastMarkers(), 2) }, 500*time.Millisecond, 10*time.Millisecond,
+		"the second leg must not be broadcast before the first confirms")
+
+	h.mu.Lock()
+	leg1 := h.broadcasts[0]
+	h.mu.Unlock()
+	hash := leg1.Hash()
+	h.backend.mineWithStatus(&hash, leg1.GasFeeCap(), nil, types.ReceiptStatusSuccessful)
+
+	r1, r2 := <-ch1, <-ch2
+	require.NoError(t, r1.Err)
+	require.NoError(t, r2.Err)
+	require.Equal(t, byte(2), h.broadcastMarkers()[len(h.broadcastMarkers())-1])
+}
+
+// TestSendSerialPair_SecondLegPreparationFailure: a second leg that cannot be built, here
+// because the signer refuses it as a signer without blob support would, fails the pair
+// before either leg is broadcast. Nothing reaches the chain, and the nonce the first leg
+// took is released.
+func TestSendSerialPair_SecondLegPreparationFailure(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{
+		1: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+		2: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+		3: {mine: true, mineStatus: types.ReceiptStatusSuccessful}, // follow-up send
+	})
+	// Cancelling on the refusal cuts prepare's retries short.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errSignerRefused := errors.New("signer refused")
+	h.mgr.cfg.Signer = func(ctx context.Context, from common.Address, tx *types.Transaction) (*types.Transaction, error) {
+		if len(tx.Data()) > 0 && tx.Data()[0] == 2 {
+			cancel()
+			return nil, errSignerRefused
+		}
+		return tx, nil
+	}
+
+	r1, r2 := sendSerialPair(ctx, h.mgr, pairCandidate(1), pairCandidate(2))
+
+	require.ErrorContains(t, r1.Err, "second leg preparation failed")
+	require.Error(t, r2.Err)
+	require.Empty(t, h.broadcastMarkers(), "neither leg may be broadcast when the second cannot be built")
+	requireFollowUpNonce(t, h, pairBaseNonce)
+}
+
+// TestSendSerialPair_FirstLegReverted: a mined-but-reverted first leg fails the pair, so
+// the second leg is never broadcast. The first leg consumed its nonce on chain; the second
+// leg's nonce is released, so the next send takes it.
+func TestSendSerialPair_FirstLegReverted(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{
+		1: {mine: true, mineStatus: types.ReceiptStatusFailed},
+		2: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+		3: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+	})
+
+	r1, r2 := sendSerialPair(context.Background(), h.mgr, pairCandidate(1), pairCandidate(2))
+
+	require.NoError(t, r1.Err, "a mined-but-reverted leg is a receipt, not a send error")
+	require.Equal(t, types.ReceiptStatusFailed, r1.Receipt.Status)
+	require.ErrorIs(t, r2.Err, ErrPairLegCancelled)
+	require.Equal(t, []byte{1}, h.broadcastMarkers())
+	require.Empty(t, h.noopsAt())
+	requireFollowUpNonce(t, h, pairBaseNonce+1)
+}
+
+// TestSendSerialPair_FirstLegSendFailure: a first leg that fails to send fails the pair
+// without broadcasting the second leg, and both nonces are released.
+func TestSendSerialPair_FirstLegSendFailure(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{
+		1: {sendErr: core.ErrNonceTooLow},
+		2: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+		3: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+	})
+
+	r1, r2 := sendSerialPair(context.Background(), h.mgr, pairCandidate(1), pairCandidate(2))
+
+	require.Error(t, r1.Err)
+	require.ErrorIs(t, r2.Err, ErrPairLegCancelled)
+	require.NotContains(t, h.broadcastMarkers(), byte(2))
+	requireFollowUpNonce(t, h, pairBaseNonce)
+}
+
+// TestSendSerialPair_SecondLegSendFailure: a second leg that fails to send after the first
+// confirmed reports its own error, not ErrPairLegCancelled. Its nonce is released, so the
+// next send fills it instead of leaving a gap behind the first leg.
+func TestSendSerialPair_SecondLegSendFailure(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{
+		1: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+		2: {sendErr: core.ErrNonceTooLow},
+		3: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+	})
+
+	r1, r2 := sendSerialPair(context.Background(), h.mgr, pairCandidate(1), pairCandidate(2))
+
+	require.NoError(t, r1.Err)
+	require.Error(t, r2.Err)
+	require.NotErrorIs(t, r2.Err, ErrPairLegCancelled)
+	require.Equal(t, []byte{1, 2}, h.broadcastMarkers())
+	requireFollowUpNonce(t, h, pairBaseNonce+1)
+}
+
+// TestSendSerialPair_BlobSecondLeg: unlike SendPairAsync, a serial pair takes a blob
+// second leg.
+func TestSendSerialPair_BlobSecondLeg(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{
+		1: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+		2: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+	})
+	blobLeg := pairCandidate(2)
+	blobLeg.Blobs = []*eth.Blob{{}}
+
+	r1, r2 := sendSerialPair(context.Background(), h.mgr, pairCandidate(1), blobLeg)
+
+	require.NoError(t, r1.Err)
+	require.NoError(t, r2.Err)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	require.Equal(t, uint8(types.BlobTxType), h.broadcasts[len(h.broadcasts)-1].Type())
+}
+
+// TestQueue_SendSerialPair: the queue hands the pair to SendSerialPairAsync, which takes
+// a blob second leg, and forwards one receipt per leg under that leg's ID.
+func TestQueue_SendSerialPair(t *testing.T) {
+	h := newPairTestHarness(t, map[byte]pairLegBehavior{
+		1: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+		2: {mine: true, mineStatus: types.ReceiptStatusSuccessful},
+	})
+	q := NewQueue[int](context.Background(), h.mgr, 1)
+	blobLeg := pairCandidate(2)
+	blobLeg.Blobs = []*eth.Blob{{}}
+
+	ch1 := make(chan TxReceipt[int], 1)
+	ch2 := make(chan TxReceipt[int], 1)
+	q.SendSerialPair(10, pairCandidate(1), ch1, 11, blobLeg, ch2)
+
+	r1, r2 := <-ch1, <-ch2
+	require.NoError(t, r1.Err)
+	require.NoError(t, r2.Err)
+	requireSerialPairReceipts(t, r1.Receipt, r2.Receipt)
+	require.Equal(t, 10, r1.ID)
+	require.Equal(t, 11, r2.ID)
+	require.Equal(t, []byte{1, 2}, h.broadcastMarkers())
+	require.NoError(t, q.Wait())
 }
