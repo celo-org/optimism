@@ -502,10 +502,15 @@ func TestEspressoAuth_Calldata(t *testing.T) {
 	require.NoError(t, err)
 	commitment, signature := unpackAuthenticateBatchInfo(t, queue.sends[0].candidate.TxData)
 	require.Equal(t, expectedCommitment, commitment)
+	requireSignedByBatcher(t, l, expectedCommitment, signature)
+}
+
+// requireSignedByBatcher checks that signature is the EIP-712 signature the TEE batcher must produce
+// over commitment: it rebuilds the digest independently and recovers the batcher's key from it.
+func requireSignedByBatcher(t *testing.T, l *BatchSubmitter, commitment [32]byte, signature []byte) {
+	t.Helper()
 	require.Len(t, signature, 65, "TEE path must send a 65-byte EIP-712 signature")
 
-	// Reconstruct the EIP-712 digest the batcher signed and confirm the signature recovers to the
-	// batcher's key.
 	typedData := apitypes.TypedData{
 		Types: apitypes.Types{
 			"EIP712Domain": []apitypes.Type{
@@ -540,7 +545,7 @@ func TestEspressoAuth_Calldata(t *testing.T) {
 
 	recovered, err := crypto.SigToPub(digest, recoverSig)
 	require.NoError(t, err)
-	require.Equal(t, crypto.PubkeyToAddress(key.PublicKey), crypto.PubkeyToAddress(*recovered))
+	require.Equal(t, crypto.PubkeyToAddress(l.Config.Espresso.BatcherPrivateKey.PublicKey), crypto.PubkeyToAddress(*recovered))
 }
 
 // TestEspressoAuth_Blob verifies the TEE path handles a blob batch: it signs the blob commitment
@@ -581,7 +586,7 @@ func TestEspressoAuth_Blob(t *testing.T) {
 	require.NotEqual(t, crypto.Keccak256Hash(candidate.TxData), common.Hash(expectedCommitment))
 	commitment, signature := unpackAuthenticateBatchInfo(t, queue.sends[0].candidate.TxData)
 	require.Equal(t, expectedCommitment, commitment)
-	require.Len(t, signature, 65, "TEE path must send a 65-byte EIP-712 signature")
+	requireSignedByBatcher(t, l, expectedCommitment, signature)
 
 	got := <-receiptsCh
 	require.NoError(t, got.Err)
