@@ -33,15 +33,16 @@ func TestCLIConfigQueryServiceURL(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := CLIConfig{
-				Enabled:                    test.enabled,
-				QueryServiceURL:            test.url,
-				LightClientAddr:            common.Address{1},
-				L1URL:                      "https://l1.example",
-				EspressoAttestationService: "https://attestation.example",
-				PollInterval:               time.Second,
-				VerifyReceiptMaxBlocks:     DefaultVerifyReceiptMaxBlocks,
-				VerifyReceiptSafetyTimeout: DefaultVerifyReceiptSafetyTimeout,
-				VerifyReceiptRetryDelay:    DefaultVerifyReceiptRetryDelay,
+				Enabled:                         test.enabled,
+				QueryServiceURL:                 test.url,
+				LightClientAddr:                 common.Address{1},
+				L1URL:                           "https://l1.example",
+				EspressoAttestationService:      "https://attestation.example",
+				PollInterval:                    time.Second,
+				VerifyReceiptMaxBlocks:          DefaultVerifyReceiptMaxBlocks,
+				VerifyReceiptSafetyTimeout:      DefaultVerifyReceiptSafetyTimeout,
+				VerifyReceiptRetryDelay:         DefaultVerifyReceiptRetryDelay,
+				VerifyReceiptHeightPollInterval: DefaultVerifyReceiptHeightPollInterval,
 			}
 			if test.wantErr {
 				require.ErrorContains(t, cfg.Check(), "Espresso query service URL")

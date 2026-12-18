@@ -308,6 +308,11 @@ func ApplyPipeline(
 				return pipeline.DeployAltDA(pEnv, intent, st, chainID)
 			},
 		}, pipelineStage{
+			fmt.Sprintf("deploy-espresso-%s", chainID.Hex()),
+			func() error {
+				return pipeline.DeployEspresso(pEnv, intent, st, chainID)
+			},
+		}, pipelineStage{
 			fmt.Sprintf("deploy-additional-dispute-games-%s", chainID.Hex()),
 			func() error {
 				return pipeline.DeployAdditionalDisputeGames(pEnv, intent, st, chainID)
@@ -414,11 +419,13 @@ func newPipelineEnv(ctx context.Context, opts ApplyPipelineOpts, bundle artifact
 	}
 	isGenesis := opts.DeploymentTarget == DeploymentTargetGenesis
 	pEnv := &pipeline.Env{
-		StateWriter:               opts.StateWriter,
-		Logger:                    opts.Logger,
-		Broadcaster:               broadcaster.NoopBroadcaster(),
-		Deployer:                  deployer,
-		IsGenesis:                 isGenesis,
+		StateWriter: opts.StateWriter,
+		Logger:      opts.Logger,
+		Broadcaster: broadcaster.NoopBroadcaster(),
+		Deployer:    deployer,
+		IsGenesis:   isGenesis,
+		// Genesis deployments are in-memory only, so the mock TEE verifiers cannot reach a live chain.
+		AllowMockTEEVerifier:      isGenesis,
 		DeployMockSP1Verifier:     opts.DeployMockSP1Verifier,
 		AllowUnoptimizedContracts: isGenesis || opts.AllowUnoptimizedContracts,
 		Context:                   ctx,
