@@ -112,7 +112,7 @@ func (m *mockAuthBackend) CallContract(ctx context.Context, call ethereum.CallMs
 	switch method.Name {
 	case "activeIsEspresso":
 		return method.Outputs.Pack(m.activeIsEspresso)
-	case "espressoBatcher":
+	case "espressoBatcher", "espressoBatcherAtBlock":
 		return method.Outputs.Pack(m.espressoBatcher)
 	case "espressoTEEVerifier":
 		return method.Outputs.Pack(m.teeVerifier)
