@@ -3,7 +3,7 @@
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use alloy_primitives::{B256, hex};
 use async_trait::async_trait;
-use op_alloy_consensus::OpBlock;
+use op_alloy_consensus::{OpBlock, OpTxEnvelope};
 use spin::Mutex;
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::{Layer, layer::Context};
@@ -60,6 +60,7 @@ impl TestBatchValidator {
 #[async_trait]
 impl BatchValidationProvider for TestBatchValidator {
     type Error = TestBatchValidatorError;
+    type Tx = OpTxEnvelope;
 
     async fn l2_block_info_by_number(&mut self, number: u64) -> Result<L2BlockInfo, Self::Error> {
         if self.short_circuit {

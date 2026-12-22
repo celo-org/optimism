@@ -2,6 +2,7 @@
 
 use crate::{
     BatchDecodingError, BatchEncodingError, BatchType, RawSpanBatch, SingleBatch, SpanBatch,
+    SpanBatchTxDecoder,
 };
 use alloy_primitives::bytes;
 use alloy_rlp::{Buf, Decodable, Encodable};
@@ -37,6 +38,15 @@ impl Batch {
 
     /// Attempts to decode a batch from a reader.
     pub fn decode(r: &mut &[u8], cfg: &RollupConfig) -> Result<Self, BatchDecodingError> {
+        Self::decode_with_span_tx_decoder(r, cfg, None)
+    }
+
+    /// Attempts to decode a batch with an optional chain-specific span transaction decoder.
+    pub fn decode_with_span_tx_decoder(
+        r: &mut &[u8],
+        cfg: &RollupConfig,
+        decoder: Option<SpanBatchTxDecoder>,
+    ) -> Result<Self, BatchDecodingError> {
         if r.is_empty() {
             return Err(BatchDecodingError::EmptyBuffer);
         }
@@ -52,9 +62,15 @@ impl Batch {
                 Ok(Self::Single(single_batch))
             }
             BatchType::Span => {
-                let mut raw_span_batch = RawSpanBatch::decode(r)?;
+                let raw_span_batch =
+                    RawSpanBatch::decode_with_tx_type(r, decoder.map(|decoder| decoder.tx_type))?;
                 let span_batch = raw_span_batch
-                    .derive(cfg.block_time, cfg.genesis.l2_time, cfg.l2_chain_id.id())
+                    .derive_with_decoder(
+                        cfg.block_time,
+                        cfg.genesis.l2_time,
+                        cfg.l2_chain_id.id(),
+                        decoder,
+                    )
                     .map_err(BatchDecodingError::SpanBatchError)?;
                 Ok(Self::Span(span_batch))
             }

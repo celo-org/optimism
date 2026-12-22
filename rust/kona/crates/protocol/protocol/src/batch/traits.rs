@@ -1,10 +1,12 @@
 //! Traits for working with protocol types.
 
 use alloc::{boxed::Box, sync::Arc};
+use alloy_consensus::Block;
+use alloy_eips::Encodable2718;
 use alloy_primitives::B256;
 use async_trait::async_trait;
 use core::fmt::Display;
-use op_alloy_consensus::OpBlock;
+use op_alloy_consensus::OpTransaction;
 
 use crate::L2BlockInfo;
 
@@ -13,6 +15,9 @@ use crate::L2BlockInfo;
 pub trait BatchValidationProvider {
     /// The error type for the [`BatchValidationProvider`].
     type Error: Display;
+
+    /// The chain's transaction envelope, including any chain-specific transaction types.
+    type Tx: Encodable2718 + OpTransaction;
 
     /// Returns the [`L2BlockInfo`] given a block number.
     ///
@@ -27,11 +32,11 @@ pub trait BatchValidationProvider {
     /// Errors if the block does not exist.
     async fn l2_block_info_by_hash(&mut self, hash: B256) -> Result<L2BlockInfo, Self::Error>;
 
-    /// Returns the [`OpBlock`] for a given number.
+    /// Returns the canonical block for a given number.
     ///
     /// Shared rather than owned: span batch validation walks every overlapped block, and the
     /// providers that hold blocks would otherwise deep-copy each one, transactions included.
     ///
     /// Errors if no block is available for the given block number.
-    async fn block_by_number(&mut self, number: u64) -> Result<Arc<OpBlock>, Self::Error>;
+    async fn block_by_number(&mut self, number: u64) -> Result<Arc<Block<Self::Tx>>, Self::Error>;
 }

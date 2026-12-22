@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use kona_derive::{L2ChainProvider, PipelineError, PipelineErrorKind, ResetError};
 use kona_genesis::{ChainGenesis, RollupConfig, SystemConfig};
 use kona_protocol::{BatchValidationProvider, L2BlockInfo, to_system_config};
-use op_alloy_consensus::OpBlock;
+use op_alloy_consensus::{OpBlock, OpTxEnvelope};
 use std::sync::{Arc, RwLock};
 
 use crate::{CachedBlock, ChainBufferError, ChainStateBuffer, ChainStateEvent};
@@ -195,6 +195,7 @@ impl L2ChainProvider for BufferedL2Provider {
 #[async_trait]
 impl BatchValidationProvider for BufferedL2Provider {
     type Error = BufferedProviderError;
+    type Tx = OpTxEnvelope;
 
     async fn block_by_number(&mut self, number: u64) -> Result<Arc<OpBlock>, Self::Error> {
         // Get the block from cache

@@ -13,6 +13,31 @@ use alloy_primitives::{Address, Bytes, Signature, U256, bytes};
 use alloy_rlp::{Buf, Decodable, Encodable, Header};
 use op_alloy_consensus::{OpTxEnvelope, OpTxType};
 
+/// Fields stored separately from an individual transaction's RLP data in a span batch.
+#[derive(Debug, Clone, Copy)]
+pub struct SpanBatchTxFields {
+    /// L2 chain ID from the rollup config.
+    pub chain_id: u64,
+    /// Transaction nonce.
+    pub nonce: u64,
+    /// Transaction gas limit.
+    pub gas: u64,
+    /// Recipient, or `None` for contract creation.
+    pub to: Option<Address>,
+    /// Transaction signature, including its parity bit.
+    pub signature: Signature,
+}
+
+/// Reconstructs an additional chain-specific transaction type from a span batch.
+#[derive(Debug, Clone, Copy)]
+pub struct SpanBatchTxDecoder {
+    /// EIP-2718 type byte of the additional transaction.
+    pub tx_type: u8,
+    /// Rebuilds the signed, EIP-2718-encoded transaction from its type-specific RLP list.
+    /// The list includes its RLP header and excludes the type byte.
+    pub decode: fn(&[u8], SpanBatchTxFields) -> Result<Vec<u8>, SpanBatchError>,
+}
+
 /// This struct contains the decoded information for transactions in a span batch.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SpanBatchTransactions {
@@ -33,7 +58,7 @@ pub struct SpanBatchTransactions {
     /// The protected bits, standard span-batch bitlist.
     pub protected_bits: SpanBatchBits,
     /// The types of the transactions.
-    pub tx_types: Vec<OpTxType>,
+    pub tx_types: Vec<u8>,
     /// Total legacy transaction count in the span batch.
     pub legacy_tx_count: u64,
 }
@@ -115,17 +140,14 @@ impl SpanBatchTransactionParts {
 const EIP2718_MAX_TX_TYPE: u8 = 0x7F;
 
 /// Reads one span-batch transaction element from `r`, returning the element bytes (with any
-/// EIP-2718 type prefix preserved) and its [`OpTxType`].
+/// EIP-2718 type prefix preserved) and its type byte.
 ///
-/// Its responsibility is deliberately narrow, matching op-node's `ReadTxData`: split the element
-/// into its optional leading type byte and RLP payload, validating only the RLP *structure* — the
-/// payload must be a list within the span-batch element-size bound. It does **not yet** discard
-/// transactions with an invalid *type*: a representable-but-unsupported envelope — a leading `0x00`
-/// (Legacy) or a Deposit (`0x7E`) prefix — is returned as-is and rejected once, downstream, by the
-/// typed decoder ([`SpanBatchTransactionData`]) in [`SpanBatchTransactions::full_txs`]. The sole
-/// type rejected here is a byte that maps to no [`OpTxType`] at all, which cannot be represented in
-/// the returned type.
-fn read_tx_data(r: &mut &[u8]) -> Result<(Vec<u8>, OpTxType), SpanBatchError> {
+/// The RLP payload must be a list within the span-batch element-size bound. Prefixes for legacy
+/// and deposit transactions are preserved so the typed decoder rejects those envelopes.
+fn read_tx_data(
+    r: &mut &[u8],
+    additional_tx_type: Option<u8>,
+) -> Result<(Vec<u8>, u8), SpanBatchError> {
     let first_byte =
         *r.first().ok_or(SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionData))?;
     let has_type_prefix = first_byte <= EIP2718_MAX_TX_TYPE;
@@ -152,16 +174,9 @@ fn read_tx_data(r: &mut &[u8]) -> Result<(Vec<u8>, OpTxType), SpanBatchError> {
         return Err(SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionData));
     }
 
-    // A leading byte with no `OpTxType` at all is rejected here. Every representable type —
-    // including `Legacy` (a leading `0x00`) and `Deposit`, neither a valid span-batch envelope — is
-    // kept and rejected once by the typed decoder downstream, matching op-node's deferred
-    // rejection.
-    let tx_type = match OpTxType::try_from(tx_type_id) {
-        Err(_) => {
-            return Err(SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionType));
-        }
-        Ok(ty) => ty,
-    };
+    if OpTxType::try_from(tx_type_id).is_err() && additional_tx_type != Some(tx_type_id) {
+        return Err(SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionType));
+    }
 
     // Preserve whether a type prefix was physically present instead of inferring it from the
     // logical transaction type. `OpTxType::Legacy` is represented as zero for transaction-type
@@ -176,7 +191,7 @@ fn read_tx_data(r: &mut &[u8]) -> Result<(Vec<u8>, OpTxType), SpanBatchError> {
     tx_data.extend_from_slice(&r[..payload_length_with_header]);
     r.advance(payload_length_with_header);
 
-    Ok((tx_data, tx_type))
+    Ok((tx_data, tx_type_id))
 }
 
 impl SpanBatchTransactions {
@@ -194,10 +209,18 @@ impl SpanBatchTransactions {
 
     /// Decodes the [`SpanBatchTransactions`] from a reader.
     pub fn decode(&mut self, r: &mut &[u8]) -> Result<(), SpanBatchError> {
+        self.decode_with_tx_type(r, None)
+    }
+
+    pub(crate) fn decode_with_tx_type(
+        &mut self,
+        r: &mut &[u8],
+        additional_tx_type: Option<u8>,
+    ) -> Result<(), SpanBatchError> {
         self.decode_zero_to_bits(r)?;
         self.decode_tx_sigs(r)?;
         self.decode_tx_tos(r)?;
-        self.decode_tx_data(r)?;
+        self.decode_tx_data_with_type(r, additional_tx_type)?;
         self.decode_tx_nonces(r)?;
         self.decode_tx_gases(r)?;
         self.decode_protected_bits(r)?;
@@ -351,16 +374,24 @@ impl SpanBatchTransactions {
 
     /// Decode the transaction data from a reader.
     pub fn decode_tx_data(&mut self, r: &mut &[u8]) -> Result<(), SpanBatchError> {
+        self.decode_tx_data_with_type(r, None)
+    }
+
+    fn decode_tx_data_with_type(
+        &mut self,
+        r: &mut &[u8],
+        additional_tx_type: Option<u8>,
+    ) -> Result<(), SpanBatchError> {
         let mut tx_data = Vec::new();
         let mut tx_types = Vec::new();
 
         // Do not need the transaction data header because the RLP stream already includes the
         // length information.
         for _ in 0..self.total_block_tx_count {
-            let (tx_data_item, tx_type) = read_tx_data(r)?;
+            let (tx_data_item, tx_type) = read_tx_data(r, additional_tx_type)?;
             tx_data.push(tx_data_item);
             tx_types.push(tx_type);
-            if tx_type == OpTxType::Legacy {
+            if tx_type == u8::from(OpTxType::Legacy) {
                 self.legacy_tx_count += 1;
             }
         }
@@ -396,7 +427,7 @@ impl SpanBatchTransactions {
             SpanBatchError::Decoding(SpanDecodingError::InvalidPostExecSlots);
 
         for (idx, tx_type) in self.tx_types.iter().enumerate() {
-            if *tx_type != OpTxType::PostExec {
+            if *tx_type != u8::from(OpTxType::PostExec) {
                 continue;
             }
             if self.zero_to_bits.get_bit(idx) != Some(1) {
@@ -420,13 +451,19 @@ impl SpanBatchTransactions {
 
     /// Retrieve all of the raw transactions from the [`SpanBatchTransactions`].
     pub fn full_txs(&self, chain_id: u64) -> Result<Vec<Vec<u8>>, SpanBatchError> {
+        self.full_txs_with_decoder(chain_id, None)
+    }
+
+    pub(crate) fn full_txs_with_decoder(
+        &self,
+        chain_id: u64,
+        decoder: Option<SpanBatchTxDecoder>,
+    ) -> Result<Vec<Vec<u8>>, SpanBatchError> {
         let mut txs = Vec::new();
         let mut to_idx = 0;
         let mut protected_bit_idx = 0;
         for idx in 0..self.total_block_tx_count as usize {
             let mut data = self.tx_data[idx].as_slice();
-            let tx = SpanBatchTransactionData::decode(&mut data)
-                .map_err(|_| SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionData))?;
             let nonce = self
                 .tx_nonces
                 .get(idx)
@@ -453,6 +490,16 @@ impl SpanBatchTransactions {
                 .tx_sigs
                 .get(idx)
                 .ok_or(SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionData))?;
+            if let Some(decoder) = decoder.filter(|decoder| data.first() == Some(&decoder.tx_type))
+            {
+                let fields =
+                    SpanBatchTxFields { chain_id, nonce: *nonce, gas: *gas, to, signature: sig };
+                txs.push((decoder.decode)(&data[1..], fields)?);
+                continue;
+            }
+
+            let tx = SpanBatchTransactionData::decode(&mut data)
+                .map_err(|_| SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionData))?;
             let is_protected = if tx.tx_type() == OpTxType::Legacy {
                 protected_bit_idx += 1;
                 self.protected_bits.get_bit(protected_bit_idx - 1).unwrap_or_default() == 1
@@ -499,7 +546,7 @@ impl SpanBatchTransactions {
             self.tx_nonces.push(parts.nonce);
             self.tx_data.push(tx_data_buf);
             self.tx_gases.push(parts.gas);
-            self.tx_types.push(parts.tx_type);
+            self.tx_types.push(parts.tx_type.into());
         }
         self.total_block_tx_count += txs.len() as u64;
         Ok(())
@@ -649,7 +696,7 @@ mod tests {
         let result = span_batch_txs.add_txs(vec![Bytes::from(buf.clone())], 1);
         assert_eq!(result, Ok(()));
         assert_eq!(span_batch_txs.total_block_tx_count, 1);
-        assert_eq!(span_batch_txs.tx_types, vec![OpTxType::PostExec]);
+        assert_eq!(span_batch_txs.tx_types, vec![u8::from(OpTxType::PostExec)]);
         assert!(span_batch_txs.tx_tos.is_empty());
         assert_eq!(span_batch_txs.zero_to_bits.get_bit(0), Some(1));
 
@@ -788,7 +835,7 @@ mod tests {
         // RLP list header claiming 100 bytes of payload, but only 3 bytes actually present.
         // 0xf8 0x64 = list header with 1-byte length prefix, payload length 100
         let mut data: &[u8] = &[0xf8, 0x64, 0x00, 0x00, 0x00];
-        let err = read_tx_data(&mut data).unwrap_err();
+        let err = read_tx_data(&mut data, None).unwrap_err();
         assert_eq!(err, SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionData));
     }
 
@@ -799,8 +846,8 @@ mod tests {
         // gas_price, data), here all zero/empty: read_tx_data returns it verbatim and it decodes
         // end-to-end as a legacy tx.
         let mut data: &[u8] = &[0xc3, 0x80, 0x80, 0x80];
-        let (tx_data, tx_type) = read_tx_data(&mut data).unwrap();
-        assert_eq!(tx_type, OpTxType::Legacy);
+        let (tx_data, tx_type) = read_tx_data(&mut data, None).unwrap();
+        assert_eq!(tx_type, u8::from(OpTxType::Legacy));
         assert_eq!(tx_data, vec![0xc3, 0x80, 0x80, 0x80]);
         SpanBatchTransactionData::decode(&mut tx_data.as_slice())
             .expect("prefixless legacy payload decodes into a legacy tx");
@@ -813,8 +860,8 @@ mod tests {
         // The reader must preserve the prefix so the typed decoder rejects it, instead of
         // reinterpreting the remaining bytes as a prefixless legacy transaction.
         let mut data: &[u8] = &[0x00, 0xc3, 0x80, 0x80, 0x80];
-        let (tx_data, tx_type) = read_tx_data(&mut data).unwrap();
-        assert_eq!(tx_type, OpTxType::Legacy);
+        let (tx_data, tx_type) = read_tx_data(&mut data, None).unwrap();
+        assert_eq!(tx_type, u8::from(OpTxType::Legacy));
         assert_eq!(tx_data, vec![0x00, 0xc3, 0x80, 0x80, 0x80]);
         SpanBatchTransactionData::decode(&mut tx_data.as_slice())
             .expect_err("0x00 is not a supported typed span-batch transaction envelope");
@@ -826,8 +873,8 @@ mod tests {
         // `0x00`, the reader keeps the prefix and the typed decoder rejects it downstream, rather
         // than the reader making the type-validity call.
         let mut data: &[u8] = &[0x7E, 0xc3, 0x80, 0x80, 0x80];
-        let (tx_data, tx_type) = read_tx_data(&mut data).unwrap();
-        assert_eq!(tx_type, OpTxType::Deposit);
+        let (tx_data, tx_type) = read_tx_data(&mut data, None).unwrap();
+        assert_eq!(tx_type, u8::from(OpTxType::Deposit));
         assert_eq!(tx_data, vec![0x7E, 0xc3, 0x80, 0x80, 0x80]);
         SpanBatchTransactionData::decode(&mut tx_data.as_slice())
             .expect_err("deposit is not a supported span-batch transaction envelope");
@@ -840,7 +887,7 @@ mod tests {
         // the reader.
         for first in [0x03u8, 0x7F] {
             let mut data: &[u8] = &[first, 0xc1, 0x05];
-            let err = read_tx_data(&mut data).unwrap_err();
+            let err = read_tx_data(&mut data, None).unwrap_err();
             assert_eq!(err, SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionType));
         }
     }
@@ -852,7 +899,7 @@ mod tests {
         // genuine list headers (0xc0..=0xfe) survive.
         for first in [0x80u8, 0xbf, 0xff] {
             let mut data: &[u8] = &[first];
-            let err = read_tx_data(&mut data).unwrap_err();
+            let err = read_tx_data(&mut data, None).unwrap_err();
             assert_eq!(err, SpanBatchError::Decoding(SpanDecodingError::InvalidTransactionData));
         }
     }
@@ -861,8 +908,8 @@ mod tests {
     fn test_read_tx_data_accepts_typed() {
         // A valid EIP-2718 type byte (0x02 = EIP-1559) is preserved before the payload.
         let mut data: &[u8] = &[0x02, 0xc1, 0x05];
-        let (tx_data, tx_type) = read_tx_data(&mut data).unwrap();
-        assert_eq!(tx_type, OpTxType::Eip1559);
+        let (tx_data, tx_type) = read_tx_data(&mut data, None).unwrap();
+        assert_eq!(tx_type, u8::from(OpTxType::Eip1559));
         assert_eq!(tx_data, vec![0x02, 0xc1, 0x05]);
     }
 
@@ -878,7 +925,7 @@ mod tests {
         data[2] = 0x96;
         data[3] = 0x81;
         let mut slice: &[u8] = &data;
-        let err = read_tx_data(&mut slice).unwrap_err();
+        let err = read_tx_data(&mut slice, None).unwrap_err();
         assert_eq!(err, SpanBatchError::TooBigSpanBatchSize);
     }
 }

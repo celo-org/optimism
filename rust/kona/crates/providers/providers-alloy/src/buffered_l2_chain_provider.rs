@@ -7,7 +7,7 @@ use kona_derive::L2ChainProvider;
 use kona_genesis::{RollupConfig, SystemConfig};
 use kona_protocol::{BatchValidationProvider, L2BlockInfo};
 use kona_providers_local::BufferedL2Provider;
-use op_alloy_consensus::OpBlock;
+use op_alloy_consensus::{OpBlock, OpTxEnvelope};
 use std::sync::Arc;
 
 /// Answers derivation's L2 lookups from blocks the node has already imported, falling back to
@@ -33,6 +33,7 @@ impl BufferedAlloyL2ChainProvider {
 #[async_trait]
 impl BatchValidationProvider for BufferedAlloyL2ChainProvider {
     type Error = AlloyL2ChainProviderError;
+    type Tx = OpTxEnvelope;
 
     async fn l2_block_info_by_number(&mut self, number: u64) -> Result<L2BlockInfo, Self::Error> {
         self.rpc.l2_block_info_by_number(number).await

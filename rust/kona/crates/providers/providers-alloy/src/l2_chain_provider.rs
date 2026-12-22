@@ -19,7 +19,7 @@ use kona_derive::{L2ChainProvider, PipelineError, PipelineErrorKind, ResetError}
 use kona_genesis::{RollupConfig, SystemConfig};
 use kona_protocol::{BatchValidationProvider, L2BlockInfo, to_system_config};
 use lru::LruCache;
-use op_alloy_consensus::OpBlock;
+use op_alloy_consensus::{OpBlock, OpTxEnvelope};
 use op_alloy_network::Optimism;
 use std::{num::NonZeroUsize, sync::Arc};
 use tower::ServiceBuilder;
@@ -210,6 +210,7 @@ impl From<AlloyL2ChainProviderError> for PipelineErrorKind {
 #[async_trait]
 impl BatchValidationProvider for AlloyL2ChainProvider {
     type Error = AlloyL2ChainProviderError;
+    type Tx = OpTxEnvelope;
 
     async fn l2_block_info_by_number(&mut self, number: u64) -> Result<L2BlockInfo, Self::Error> {
         let block = self

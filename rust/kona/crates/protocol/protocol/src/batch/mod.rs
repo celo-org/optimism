@@ -63,7 +63,7 @@ mod span;
 pub use span::SpanBatch;
 
 mod transactions;
-pub use transactions::SpanBatchTransactions;
+pub use transactions::{SpanBatchTransactions, SpanBatchTxDecoder, SpanBatchTxFields};
 
 mod element;
 pub use element::{MAX_SPAN_BATCH_ELEMENTS, SpanBatchElement};

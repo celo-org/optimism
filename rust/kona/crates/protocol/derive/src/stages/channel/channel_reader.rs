@@ -11,7 +11,7 @@ use core::fmt::Debug;
 use kona_genesis::{
     MAX_RLP_BYTES_PER_CHANNEL_BEDROCK, MAX_RLP_BYTES_PER_CHANNEL_FJORD, RollupConfig, SystemConfig,
 };
-use kona_protocol::{Batch, BatchReader, BlockInfo};
+use kona_protocol::{Batch, BatchReader, BlockInfo, SpanBatchTxDecoder};
 use tracing::{debug, warn};
 
 /// The [`ChannelReader`] provider trait.
@@ -44,6 +44,7 @@ where
     pub next_batch: Option<BatchReader>,
     /// The rollup configuration.
     pub cfg: Arc<RollupConfig>,
+    span_tx_decoder: Option<SpanBatchTxDecoder>,
 }
 
 impl<P> ChannelReader<P>
@@ -52,7 +53,13 @@ where
 {
     /// Create a new [`ChannelReader`] stage.
     pub const fn new(prev: P, cfg: Arc<RollupConfig>) -> Self {
-        Self { prev, next_batch: None, cfg }
+        Self { prev, next_batch: None, cfg, span_tx_decoder: None }
+    }
+
+    /// Configures decoding for an additional chain-specific span transaction type.
+    pub const fn with_span_tx_decoder(mut self, decoder: SpanBatchTxDecoder) -> Self {
+        self.span_tx_decoder = Some(decoder);
+        self
     }
 
     /// Creates the batch reader from available channel data.
@@ -149,7 +156,10 @@ where
         }
 
         // Read the next batch from the reader's decompressed data
-        match next_batch.next_batch(self.cfg.as_ref()).ok_or(PipelineError::NotEnoughData.temp()) {
+        match next_batch
+            .next_batch_with_span_tx_decoder(self.cfg.as_ref(), self.span_tx_decoder)
+            .ok_or(PipelineError::NotEnoughData.temp())
+        {
             Ok(batch) => {
                 kona_macros::inc!(
                     gauge,

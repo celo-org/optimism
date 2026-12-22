@@ -22,11 +22,18 @@ pub struct SpanBatchPayload {
 impl SpanBatchPayload {
     /// Decodes a [`SpanBatchPayload`] from a reader.
     pub fn decode_payload(r: &mut &[u8]) -> Result<Self, SpanBatchError> {
+        Self::decode_with_tx_type(r, None)
+    }
+
+    pub(crate) fn decode_with_tx_type(
+        r: &mut &[u8],
+        additional_tx_type: Option<u8>,
+    ) -> Result<Self, SpanBatchError> {
         let mut payload = Self::default();
         payload.decode_block_count(r)?;
         payload.decode_origin_bits(r)?;
         payload.decode_block_tx_counts(r)?;
-        payload.decode_txs(r)?;
+        payload.decode_txs_with_type(r, additional_tx_type)?;
         Ok(payload)
     }
 
@@ -89,6 +96,14 @@ impl SpanBatchPayload {
 
     /// Decode transactions from a reader.
     pub fn decode_txs(&mut self, r: &mut &[u8]) -> Result<(), SpanBatchError> {
+        self.decode_txs_with_type(r, None)
+    }
+
+    fn decode_txs_with_type(
+        &mut self,
+        r: &mut &[u8],
+        additional_tx_type: Option<u8>,
+    ) -> Result<(), SpanBatchError> {
         if self.block_tx_counts.is_empty() {
             return Err(SpanBatchError::EmptySpanBatch);
         }
@@ -104,7 +119,7 @@ impl SpanBatchPayload {
             return Err(SpanBatchError::TooBigSpanBatchSize);
         }
         self.txs.total_block_tx_count = total_block_tx_count;
-        self.txs.decode(r)?;
+        self.txs.decode_with_tx_type(r, additional_tx_type)?;
         Ok(())
     }
 

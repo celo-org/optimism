@@ -5,7 +5,7 @@ use alloy_primitives::bytes;
 
 use crate::{
     BatchType, SpanBatch, SpanBatchElement, SpanBatchError, SpanBatchPayload, SpanBatchPrefix,
-    SpanDecodingError,
+    SpanBatchTxDecoder, SpanDecodingError,
 };
 
 /// Raw Span Batch
@@ -31,8 +31,15 @@ impl RawSpanBatch {
 
     /// Decodes the [`RawSpanBatch`] from a reader.]
     pub fn decode(r: &mut &[u8]) -> Result<Self, SpanBatchError> {
+        Self::decode_with_tx_type(r, None)
+    }
+
+    pub(crate) fn decode_with_tx_type(
+        r: &mut &[u8],
+        additional_tx_type: Option<u8>,
+    ) -> Result<Self, SpanBatchError> {
         let prefix = SpanBatchPrefix::decode_prefix(r)?;
-        let payload = SpanBatchPayload::decode_payload(r)?;
+        let payload = SpanBatchPayload::decode_with_tx_type(r, additional_tx_type)?;
         Ok(Self { prefix, payload })
     }
 
@@ -40,10 +47,20 @@ impl RawSpanBatch {
     /// This function does not populate the [`SpanBatch`] with chain configuration data, which
     /// is required for making payload attributes.
     pub fn derive(
-        &mut self,
+        &self,
         block_time: u64,
         genesis_time: u64,
         chain_id: u64,
+    ) -> Result<SpanBatch, SpanBatchError> {
+        self.derive_with_decoder(block_time, genesis_time, chain_id, None)
+    }
+
+    pub(crate) fn derive_with_decoder(
+        &self,
+        block_time: u64,
+        genesis_time: u64,
+        chain_id: u64,
+        decoder: Option<SpanBatchTxDecoder>,
     ) -> Result<SpanBatch, SpanBatchError> {
         if self.payload.block_count == 0 {
             return Err(SpanBatchError::EmptySpanBatch);
@@ -67,7 +84,7 @@ impl RawSpanBatch {
 
         // Get all transactions in the batch.
         self.payload.txs.check_post_exec_slots()?;
-        let enveloped_txs = self.payload.txs.full_txs(chain_id)?;
+        let enveloped_txs = self.payload.txs.full_txs_with_decoder(chain_id, decoder)?;
 
         let mut tx_idx = 0;
         let batches = (0..self.payload.block_count).fold(Vec::new(), |mut acc, i| {

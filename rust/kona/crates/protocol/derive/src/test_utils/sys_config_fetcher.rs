@@ -9,7 +9,7 @@ use alloy_primitives::{B256, map::HashMap};
 use async_trait::async_trait;
 use kona_genesis::{RollupConfig, SystemConfig};
 use kona_protocol::{BatchValidationProvider, L2BlockInfo};
-use op_alloy_consensus::OpBlock;
+use op_alloy_consensus::{OpBlock, OpTxEnvelope};
 use thiserror::Error;
 
 /// A mock implementation of the [`L2ChainProvider`] and [`BatchValidationProvider`] for testing.
@@ -48,6 +48,7 @@ impl From<TestSystemConfigL2FetcherError> for PipelineErrorKind {
 #[async_trait]
 impl BatchValidationProvider for TestSystemConfigL2Fetcher {
     type Error = TestSystemConfigL2FetcherError;
+    type Tx = OpTxEnvelope;
 
     async fn block_by_number(&mut self, _: u64) -> Result<Arc<OpBlock>, Self::Error> {
         unimplemented!()

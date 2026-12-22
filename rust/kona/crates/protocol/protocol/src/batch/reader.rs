@@ -1,6 +1,6 @@
 //! Contains the [`BatchReader`] which is used to iteratively consume batches from raw data.
 
-use crate::{Batch, BrotliDecompressionError, decompress_brotli};
+use crate::{Batch, BrotliDecompressionError, SpanBatchTxDecoder, decompress_brotli};
 use alloc::vec::Vec;
 use alloy_primitives::Bytes;
 use alloy_rlp::Decodable;
@@ -126,13 +126,23 @@ impl BatchReader {
 
     /// Pulls out the next batch from the reader.
     pub fn next_batch(&mut self, cfg: &RollupConfig) -> Option<Batch> {
+        self.next_batch_with_span_tx_decoder(cfg, None)
+    }
+
+    /// Pulls the next batch using the optional chain-specific span transaction decoder.
+    pub fn next_batch_with_span_tx_decoder(
+        &mut self,
+        cfg: &RollupConfig,
+        decoder: Option<SpanBatchTxDecoder>,
+    ) -> Option<Batch> {
         // Ensure the data is decompressed.
         self.decompress().ok()?;
 
         // Decompress and RLP decode the batch data, before finally decoding the batch itself.
         let decompressed_reader = &mut self.decompressed.as_slice()[self.cursor..].as_ref();
         let bytes = Bytes::decode(decompressed_reader).ok()?;
-        let Ok(batch) = Batch::decode(&mut bytes.as_ref(), cfg) else {
+        let Ok(batch) = Batch::decode_with_span_tx_decoder(&mut bytes.as_ref(), cfg, decoder)
+        else {
             return None;
         };
 

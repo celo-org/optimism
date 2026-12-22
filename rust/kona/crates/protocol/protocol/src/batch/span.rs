@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::FixedBytes;
 use kona_genesis::RollupConfig;
-use op_alloy_consensus::OpTxType;
+use op_alloy_consensus::{OpTransaction, OpTxType};
 use tracing::{info, warn};
 
 use crate::{
