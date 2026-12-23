@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	espressoCommon "github.com/EspressoSystems/espresso-network/sdks/go/types"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/time/rate"
 
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 )
@@ -63,33 +63,37 @@ func TestEspressoTimeoutWarnerClassification(t *testing.T) {
 	}
 }
 
-// Concurrent timeouts share one warning interval and retain an accurate timeout count.
+// Concurrent timeouts share one warning interval: no further warning is emitted
+// until the interval has elapsed, and the next warning carries the count of every
+// timeout since the previous one, so the warnings together account for all timeouts.
 func TestEspressoTimeoutWarnerRateLimitsConcurrentWorkers(t *testing.T) {
-	w, logs := newCapturingTimeoutWarner(t)
-	expired, cancel := context.WithTimeout(context.Background(), 0)
-	defer cancel()
-	<-expired.Done()
+	synctest.Test(t, func(t *testing.T) {
+		w, logs := newCapturingTimeoutWarner(t)
+		expired, cancel := context.WithTimeout(context.Background(), 0)
+		defer cancel()
+		<-expired.Done()
+		timeout := func() { w.check(context.Background(), expired, context.DeadlineExceeded) }
 
-	const workers = 50
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w.check(context.Background(), expired, context.DeadlineExceeded)
-		}()
-	}
-	wg.Wait()
-	logs.RequireMessageContainedOnce(t, timeoutWarning)
+		const workers = 50
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(timeout)
+		}
+		wg.Wait()
+		logs.RequireMessageContainedOnce(t, timeoutWarning)
 
-	// The next warning reports the timeouts suppressed since the previous one,
-	// so together the two warnings account for every timeout. A zero Sometimes
-	// runs its first Do, allowing exactly one more warning.
-	w.limiter = rate.Sometimes{}
-	w.check(context.Background(), expired, context.DeadlineExceeded)
-	recs := logs.FindLogs(testlog.NewMessageContainsFilter(timeoutWarning))
-	require.Len(t, recs, 2)
-	require.EqualValues(t, workers+1, recs[0].AttrValue("timeouts").(int64)+recs[1].AttrValue("timeouts").(int64))
+		// Just before the interval ends, a timeout is still counted but not reported.
+		time.Sleep(time.Minute - time.Nanosecond)
+		timeout()
+		logs.RequireMessageContainedOnce(t, timeoutWarning)
+
+		// Once the interval has elapsed, the next timeout is reported again.
+		time.Sleep(time.Nanosecond)
+		timeout()
+		recs := logs.FindLogs(testlog.NewMessageContainsFilter(timeoutWarning))
+		require.Len(t, recs, 2)
+		require.EqualValues(t, workers+2, recs[0].AttrValue("timeouts").(int64)+recs[1].AttrValue("timeouts").(int64))
+	})
 }
 
 // Both submit and receipt requests warn on timeout while cancellation stops receipt retries.
