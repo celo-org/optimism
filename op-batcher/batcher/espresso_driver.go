@@ -396,6 +396,12 @@ func (l *BatchSubmitter) evaluatePublishGate(ctx context.Context) metrics.Publis
 // true observation is memoized and later calls skip the tip fetch — the gate
 // runs every publish tick, forever. An unscheduled fork never enforces and is
 // answered without any RPC.
+//
+// An L1 reorg cannot invalidate the memo. L1 block timestamps follow the slot
+// clock, so once a tip at or past the boundary has been observed, every block
+// built afterwards — on any fork, including one that replaces that tip — is
+// also past it. A batch published after the memo is set therefore always lands
+// in a block where enforcement holds, which is what the gate decides on.
 func (l *BatchSubmitter) isBatchAuthEnforcedAtTip(ctx context.Context) (bool, error) {
 	if l.batchAuthEnforced.Load() {
 		return true, nil

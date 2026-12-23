@@ -216,7 +216,7 @@ Past the boundary the constraint lifts: the fallback keeps event-authenticating 
 
 A `BatchAuthenticator` deployed before the scripts were corrected was initialized with `true`, and needs `setActiveIsEspresso(false)` before `espresso_time` is reached.
 
-The `op_batcher_publish_gate` gauge reports why a batcher is or is not publishing on each tick (`active`, `awaiting_enforcement`, `mode_inactive`, `key_unauthorized`, `error`). A batcher reporting `active` while `op_batcher_batch_tx_submitted` stays flat is wedged; one reporting `mode_inactive` or `awaiting_enforcement` is standing down as intended.
+The `op_batcher_default_publish_gate` gauge reports, through its `state` label, why a batcher is or is not publishing on each tick (`active`, `awaiting_enforcement`, `mode_inactive`, `key_unauthorized`, `error`). A batcher reporting `active` while `op_batcher_default_batcher_tx_total{stage="submitted"}` stays flat is wedged; one reporting `mode_inactive` or `awaiting_enforcement` is standing down as intended.
 
 ## Known issues and future work
 
