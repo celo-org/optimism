@@ -15,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/ethereum-optimism/optimism/op-batcher/metrics"
+	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
 	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	opcrypto "github.com/ethereum-optimism/optimism/op-service/crypto"
 	"github.com/ethereum-optimism/optimism/op-service/dial"
@@ -153,7 +154,7 @@ func (l *BatchSubmitter) setupEspressoStreamer(ctx context.Context) (*espressoSt
 		lightClientIface,
 		l.batchAuth.addr,
 		bigs.Uint64Strict(l.RollupConfig.L2ChainID),
-		derivation.CreateEspressoBatchUnmarshaler(),
+		l.unmarshalEspressoBatch,
 		l.getSyncStatus,
 		l.Config.Espresso.PollInterval,
 		oplog.ToGeth(l.Log),
@@ -169,6 +170,40 @@ func (l *BatchSubmitter) setupEspressoStreamer(ctx context.Context) (*espressoSt
 	streamer.SetBatchPosition(anchor)
 	l.Log.Info("Anchored the Espresso streamer at the local-safe L2 head", "anchor", anchor)
 	return streamer, nil
+}
+
+// unmarshalEspressoBatch rejects proven malformed input before it can occupy a
+// candidate's cache key. This is structural validation, not full block validation.
+func (l *BatchSubmitter) unmarshalEspressoBatch(data []byte, l1Finalized uint64) (*derivation.EspressoBatch, error) {
+	batch, err := derivation.UnmarshalEspressoTransaction(data, l1Finalized)
+	if err != nil {
+		return nil, err
+	}
+	// SDK decoding requires a header/deposit; these checks do not depend on forks.
+	if !batch.L1InfoDeposit.IsDepositTx() {
+		return nil, errors.New("first transaction is not an L1 info deposit")
+	}
+	if batch.Batch.ParentHash != batch.BatchHeader.ParentHash {
+		return nil, errors.New("batch parent hash does not match header parent hash")
+	}
+	if batch.Batch.Timestamp != batch.BatchHeader.Time {
+		return nil, errors.New("batch timestamp does not match header timestamp")
+	}
+	for i, opaqueTx := range batch.Batch.Transactions {
+		var tx types.Transaction
+		if err := tx.UnmarshalBinary(opaqueTx); err != nil && !errors.Is(err, types.ErrTxTypeNotSupported) {
+			return nil, fmt.Errorf("could not decode tx %d: %w", i, err)
+		}
+	}
+	// Parsing depends on the consumer's fork configuration. Only a successful
+	// parse establishes an origin against which the batch can be checked.
+	l1Info, err := derive.L1BlockInfoFromBytes(l.RollupConfig, batch.BatchHeader.Time, batch.L1InfoDeposit.Data())
+	if err == nil && (uint64(batch.Batch.EpochNum) != l1Info.Number || batch.Batch.EpochHash != l1Info.BlockHash) {
+		return nil, errors.New("batch epoch does not match L1 info deposit epoch")
+	}
+	// Ambiguous L1-info formats remain candidates for SDK authentication and
+	// a loader retry rather than being treated as proof of invalidity.
+	return batch, nil
 }
 
 const (

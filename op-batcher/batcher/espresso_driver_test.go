@@ -1,9 +1,9 @@
 package batcher
 
 // Espresso driver tests cover starting and stopping a batcher session and
-// creating its streamer, including setup failures and RPC deadlines. Batch
-// draining is covered in espresso_loading_test.go; range selection, channel
-// reconciliation, and resets are covered in espresso_block_loader_test.go.
+// creating its streamer, including setup failures and RPC deadlines. Admission
+// is covered in espresso_admission_test.go; draining in espresso_loading_test.go;
+// range selection, reconciliation, and resets in espresso_block_loader_test.go.
 
 import (
 	"context"
