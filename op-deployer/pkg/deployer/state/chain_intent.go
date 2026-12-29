@@ -103,6 +103,13 @@ type ChainIntent struct {
 	// Unset or zero means no hook. A pointer, because omitempty never omits a zero common.Address.
 	BridgeHook *common.Address `json:"bridgeHook,omitempty" toml:"bridgeHook,omitempty"`
 
+	// EspressoEnabled enables deployment of the Espresso BatchAuthenticator + TEE verifier
+	// contracts for this chain.
+	EspressoEnabled bool `json:"espressoEnabled,omitzero" toml:"espressoEnabled,omitzero"`
+	// EspressoBatcher is the address of the Espresso (TEE) batcher EOA authorized to call
+	// the BatchAuthenticator. Only used when EspressoEnabled is true.
+	EspressoBatcher common.Address `json:"espressoBatcher,omitzero" toml:"espressoBatcher,omitzero"`
+
 	// Optional. For development purposes only. Only enabled if the operation mode targets a genesis-file output.
 	L2DevGenesisParams *L2DevGenesisParams `json:"l2DevGenesisParams,omitempty" toml:"l2DevGenesisParams,omitempty"`
 }

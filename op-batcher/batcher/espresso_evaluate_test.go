@@ -7,6 +7,8 @@ import (
 	"time"
 
 	espressoClient "github.com/EspressoSystems/espresso-network/sdks/go/client"
+	taggedbase64 "github.com/EspressoSystems/espresso-network/sdks/go/tagged-base64"
+	espressoCommon "github.com/EspressoSystems/espresso-network/sdks/go/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -107,6 +109,35 @@ func TestEvaluateVerification(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, s.evaluateVerification(tt.err, tt.startHeight, tt.currentHeight, tt.startTime, now))
+		})
+	}
+}
+
+// A node-reported hash is accepted only if it is the "TX"-tagged encoding of the
+// locally computed commitment.
+func TestHashMatchesCommitment(t *testing.T) {
+	tx := espressoCommon.Transaction{Namespace: 1, Payload: []byte("batch")}
+	otherTx := espressoCommon.Transaction{Namespace: 2}
+	commitment, other := tx.Commit(), otherTx.Commit()
+	mustHash := func(tag string, value []byte) *espressoCommon.TaggedBase64 {
+		h, err := taggedbase64.New(tag, value)
+		require.NoError(t, err)
+		return h
+	}
+	tests := []struct {
+		name string
+		hash *espressoCommon.TaggedBase64
+		want bool
+	}{
+		{"match", mustHash("TX", commitment[:]), true},
+		{"nil hash", nil, false},
+		{"different commitment", mustHash("TX", other[:]), false},
+		{"wrong tag", mustHash("BLOCK", commitment[:]), false},
+		{"truncated value", mustHash("TX", commitment[:31]), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, hashMatchesCommitment(tt.hash, commitment))
 		})
 	}
 }

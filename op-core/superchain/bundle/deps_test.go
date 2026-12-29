@@ -58,6 +58,9 @@ var bundleAllowed = []string{
 	"github.com/ethereum-optimism/optimism/docs/public-docs/scripts/gen-flags",
 
 	// Test and devnet infrastructure that stands up registry consumers.
+	// espresso: the Espresso e2e harness builds on op-e2e.
+	"github.com/ethereum-optimism/optimism/espresso/devnet-tests",
+	"github.com/ethereum-optimism/optimism/espresso/environment",
 	"github.com/ethereum-optimism/optimism/op-acceptance-tests/...",
 	"github.com/ethereum-optimism/optimism/op-devstack/...",
 	"github.com/ethereum-optimism/optimism/op-e2e/...",

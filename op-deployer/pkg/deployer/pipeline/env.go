@@ -44,6 +44,9 @@ type Env struct {
 	// It is only enabled for genesis-mode deployments, which execute scripts against an in-memory host.
 	AllowUnoptimizedContracts bool
 	Context                   context.Context
+	// AllowMockTEEVerifier lets DeployEspresso fall back to mock TEE verifiers when no
+	// Nitro enclave verifier is configured. Only set for in-memory (genesis) deployments.
+	AllowMockTEEVerifier bool
 }
 
 type StateWriter interface {

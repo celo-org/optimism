@@ -13,14 +13,18 @@ TEST_TIMEOUT := env('TEST_TIMEOUT', '10m')
 #   rust/kona/tests/node, rust/op-reth  rust-e2e pipeline (needs prebuilt Rust binaries)
 #   op-e2e/actions                  dedicated go-actions-tests job (its own resource class
 #                                   and timeout; running them here too would run them twice)
+#   espresso/{environment,devnet-tests,enclave-tests}  dedicated Espresso e2e job
+#                                   (see ESPRESSO_E2E_TEST_PKGS / go-tests-espresso-e2e)
 # rust/kona/tests/proofs stays in: its L2 assertions (including Celo's) run without kona-host,
 # which the tests skip when KONA_HOST_PATH is unset.
 # See the list-test-packages recipe, which expands `go list ./...` minus these.
-EXCLUDED_TEST_PKGS := "op-acceptance-tests cannon rust/kona/tests/node rust/op-reth op-e2e/actions"
+EXCLUDED_TEST_PKGS := "op-acceptance-tests cannon rust/kona/tests/node rust/op-reth op-e2e/actions espresso/environment espresso/devnet-tests espresso/enclave-tests"
 
 # Fault-proof packages run in the default go-tests job and again in a dedicated
 # job with Cannon enabled, so they keep a separate list.
 FRAUD_PROOF_TEST_PKGS := "./op-e2e/faultproofs/..."
+
+ESPRESSO_E2E_TEST_PKGS := "./espresso/environment/... ./espresso/devnet-tests/... ./espresso/enclave-tests/..."
 
 # Lists all available targets.
 help:
@@ -463,6 +467,30 @@ go-tests-fraud-proofs-ci:
       --rerun-fails-max-failures=50 \
       --packages="{{FRAUD_PROOF_TEST_PKGS}}" \
       -- -parallel="$PARALLEL" -timeout={{TEST_TIMEOUT}}
+
+# Mirrors .github/workflows/espresso-e2e-tests.yaml (all shards, serially).
+# The optional argument is a Go -run regexp, e.g.
+# `just go-tests-espresso-e2e TestBatcherSwitching`. Needs built contracts
+# (`just build-contracts`); the in-memory Espresso mock needs no docker.
+
+# Runs the Espresso e2e tests like CI; optional -run regexp selects tests.
+[script('bash')]
+go-tests-espresso-e2e filter='.':
+  set -euo pipefail
+  if [ ! -d packages/contracts-bedrock/forge-artifacts ]; then
+    echo "forge-artifacts not found; run 'just build-contracts' first" >&2
+    exit 1
+  fi
+  # OP_TESTLOG_FILE_LOGGER_OUTDIR=<dir> writes one log file per test. testlog
+  # does not create the directory and fails silently without it, so do it here.
+  if [ -n "${OP_TESTLOG_FILE_LOGGER_OUTDIR:-}" ]; then
+    mkdir -p "$OP_TESTLOG_FILE_LOGGER_OUTDIR"
+  fi
+  # GOTESTSUM_FORMAT=standard-verbose streams every test's full output live.
+  gotestsum --format "${GOTESTSUM_FORMAT:-testname}" -- \
+      -timeout 45m -p 1 -count 1 \
+      -run '{{filter}}' \
+      {{ESPRESSO_E2E_TEST_PKGS}}
 
 # Runs comprehensive Go tests (alias for go-tests).
 test: go-tests
