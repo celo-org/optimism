@@ -270,7 +270,9 @@ func TestEnqueueBlocksReorgClearsState(t *testing.T) {
 
 	// Prove the exact fetched block can convert, sign, and reach a live client
 	// when the loader's parent check is bypassed.
-	require.NoError(t, batcher.queueBlockToEspresso(t.Context(), mismatching))
+	origin := configureMiniBlockDerivation(t, batcher)
+	parent := eth.L2BlockRef{Number: 101, Hash: mismatching.ParentHash(), L1Origin: origin}
+	require.NoError(t, batcher.queueBlockToEspresso(t.Context(), parent, mismatching))
 	waitEspressoGroup(t, submitter)
 	require.EqualValues(t, 1, submissions.Load())
 }

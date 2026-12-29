@@ -19,6 +19,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/ethereum-optimism/optimism/op-batcher/metrics"
+	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
 	"github.com/ethereum-optimism/optimism/op-service/bigs"
 	"github.com/ethereum-optimism/optimism/op-service/clock"
 	opcrypto "github.com/ethereum-optimism/optimism/op-service/crypto"
@@ -668,6 +669,7 @@ func TestEspressoStopCancelsReceiptAndWaitsForTracker(t *testing.T) {
 func newQueueRetryBatcher(t *testing.T) (*BatchSubmitter, []string) {
 	t.Helper()
 	batcher, endpoints := setup(t, nil)
+	configureMiniBlockDerivation(t, batcher)
 	batcher.Config.PollInterval = time.Millisecond
 	batcher.Config.NetworkTimeout = time.Second
 	factory, address, err := opcrypto.ChainSignerFactoryFromConfig(batcher.Log,
@@ -675,7 +677,10 @@ func newQueueRetryBatcher(t *testing.T) (*BatchSubmitter, []string) {
 	require.NoError(t, err)
 	batcher.Espresso.ChainSigner = factory(batcher.RollupConfig.L2ChainID, address)
 
-	safe := eth.L2BlockRef{Number: 10, Hash: common.Hash{10}}
+	safeBlock := newMiniL2BlockWithChainIDAndNumberParent(0, batcher.RollupConfig.L2ChainID, big.NewInt(10), common.Hash{9})
+	safe, err := derive.L2BlockToBlockRef(batcher.RollupConfig, safeBlock)
+	require.NoError(t, err)
+	endpoints.ethClient.Mock.On("PayloadByNumber", safe.Number).Return(blockAsPayloadEnv(t, safeBlock), new(error))
 	block11 := newMiniL2BlockWithChainIDAndNumberParent(0, batcher.RollupConfig.L2ChainID, big.NewInt(11), safe.Hash)
 	block12 := newMiniL2BlockWithChainIDAndNumberParent(0, batcher.RollupConfig.L2ChainID, big.NewInt(12), block11.Hash())
 	endpoints.rollupClient.Mock.On("SyncStatus").Return(&eth.SyncStatus{
