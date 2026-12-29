@@ -158,11 +158,12 @@ type BatchSubmitter struct {
 	// espressoSession is the current run's Espresso session; nil when not running.
 	espressoSession *espressoSession
 
-	// espressoStreamerMutex guards espressoSession.streamer's position and
-	// espressoClearEpoch. It is acquired before channelMgrMutex and held across
-	// RPCs and reset retry waits; channelMgrMutex only covers in-memory work.
+	// espressoStreamerMutex guards the streamer's position, espressoClearEpoch,
+	// and espressoResetPending. It covers each Peek -> AddL2Block -> AdvancePosition
+	// and each clear + re-anchor, but is released during reset RPCs and retry waits.
 	espressoStreamerMutex sync.Mutex
-	espressoClearEpoch    uint64 // bumped by every clearState; invalidates stale loading snapshots
+	espressoClearEpoch    uint64 // bumped by clearState; invalidates snapshots in both loops
+	espressoResetPending  bool   // pauses queueing, loading and publication until reset completion
 
 	// batchAuth is the binding to the BatchAuthenticator contract, shared by
 	// registerBatcher, resolveTEEVerifierAddress, the checkBatcherActive gate
@@ -907,16 +908,21 @@ func (l *BatchSubmitter) publishStateToL1(ctx context.Context, queue *txmgr.Queu
 	}
 }
 
-// clearState clears the state of the channel manager
+// clearState is called by loading, the runtime Espresso consumer-reset owner,
+// or directly during startup and non-Espresso operation. The pending marker
+// pauses queueing and publication while reset RPCs run without the streamer lock.
 func (l *BatchSubmitter) clearState(ctx context.Context) {
+	l.espressoStreamerMutex.Lock()
+	l.espressoResetPending = true
+	l.espressoStreamerMutex.Unlock()
+
 	l.Log.Info("Clearing state")
 	defer l.Log.Info("State cleared")
 
-	// Held for the whole clear, retries included, so the loading loop stops at
-	// its next batch as soon as a clear is pending rather than once it lands.
-	// Locked before the channelMgr everywhere both are held, so no deadlock.
-	l.espressoStreamerMutex.Lock()
-	defer l.espressoStreamerMutex.Unlock()
+	if ctx.Err() != nil {
+		l.finishClearState(eth.BlockID{}, nil)
+		return
+	}
 
 	clearStateWithL1Origin := func() bool {
 		// Fetch the re-anchor target before mutating anything so the clear and
@@ -942,13 +948,7 @@ func (l *BatchSubmitter) clearState(ctx context.Context) {
 			}
 		}
 		l.Log.Info("Clearing state with safe L1 origin", "origin", l1SafeOrigin)
-		l.channelMgrMutex.Lock()
-		defer l.channelMgrMutex.Unlock()
-		l.channelMgr.Clear(l1SafeOrigin)
-		if reanchorTarget != nil {
-			l.espressoSession.streamer.SetBatchPosition(*reanchorTarget)
-		}
-		l.espressoClearEpoch++
+		l.finishClearState(l1SafeOrigin, reanchorTarget)
 		return true
 	}
 
@@ -968,13 +968,25 @@ func (l *BatchSubmitter) clearState(ctx context.Context) {
 			}
 		case <-ctx.Done():
 			l.Log.Warn("Clearing state cancelled")
-			l.channelMgrMutex.Lock()
-			defer l.channelMgrMutex.Unlock()
-			l.channelMgr.Clear(eth.BlockID{})
-			l.espressoClearEpoch++
+			l.finishClearState(eth.BlockID{}, nil)
 			return
 		}
 	}
+}
+
+// finishClearState completes the sole reset owner's clear, optional re-anchor,
+// epoch update, and release of pending exclusion together.
+func (l *BatchSubmitter) finishClearState(l1Origin eth.BlockID, reanchorTarget *eth.L2BlockRef) {
+	l.espressoStreamerMutex.Lock()
+	defer l.espressoStreamerMutex.Unlock()
+	l.channelMgrMutex.Lock()
+	defer l.channelMgrMutex.Unlock()
+	l.channelMgr.Clear(l1Origin)
+	if reanchorTarget != nil {
+		l.espressoSession.streamer.SetBatchPosition(*reanchorTarget)
+	}
+	l.espressoClearEpoch++
+	l.espressoResetPending = false
 }
 
 // publishTxToL1 submits a single state tx to the L1
@@ -1003,9 +1015,7 @@ func (l *BatchSubmitter) publishTxToL1(ctx context.Context, queue *txmgr.Queue[t
 	// transaction's inclusion block. A transaction built on the final pre-Amsterdam head may use
 	// the pre-Amsterdam comparison even if it lands in the first Amsterdam block. This only affects
 	// DA selection; the transaction gas limit accounts for both floor schedules.
-	l.channelMgrMutex.Lock()
-	txdata, err := l.channelMgr.TxData(l1tip, params.IsThrottling(), pi)
-	l.channelMgrMutex.Unlock()
+	txdata, err := l.txDataForPublication(l1tip, params.IsThrottling(), pi)
 
 	if err == io.EOF {
 		l.Log.Trace("No transaction data available")
@@ -1019,6 +1029,26 @@ func (l *BatchSubmitter) publishTxToL1(ctx context.Context, queue *txmgr.Queue[t
 		return fmt.Errorf("BatchSubmitter.sendTransaction failed: %w", err)
 	}
 	return nil
+}
+
+// txDataForPublication excludes new channel consumption during a pending
+// Espresso reset, including publication triggered by an earlier signal.
+func (l *BatchSubmitter) txDataForPublication(l1Head *types.Header, isThrottling bool, pi pubInfo) (txData, error) {
+	if l.Config.Espresso.Enabled {
+		l.espressoStreamerMutex.Lock()
+		if l.espressoResetPending {
+			l.espressoStreamerMutex.Unlock()
+			return emptyTxData, io.EOF
+		}
+		l.channelMgrMutex.Lock()
+		// Hand off to the channel-manager lock before releasing reset exclusion.
+		// TxData may make a gas-price RPC, so it must not hold the streamer lock.
+		l.espressoStreamerMutex.Unlock()
+	} else {
+		l.channelMgrMutex.Lock()
+	}
+	defer l.channelMgrMutex.Unlock()
+	return l.channelMgr.TxData(l1Head, isThrottling, pi)
 }
 
 func (l *BatchSubmitter) safeL1Origin(ctx context.Context) (eth.BlockID, error) {

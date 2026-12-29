@@ -566,14 +566,18 @@ func (l *BatchSubmitter) queueBlockToEspresso(ctx context.Context, block *types.
 }
 
 // espressoSyncChannelManager reconciles the channel manager with the latest sync
-// status, reporting whether to skip draining because the snapshot is stale or
-// the sequencer is out of sync (malformed status or reversed CurrentL1). The
-// streamer refreshes L1 finality and fetches HotShot blocks from its own poll loops.
+// status, reporting whether to skip draining because a reset is pending, the
+// snapshot is stale, or the sequencer is out of sync (malformed status or reversed
+// CurrentL1). The streamer refreshes L1 finality and fetches HotShot blocks from
+// its own poll loops.
 func (l *BatchSubmitter) espressoSyncChannelManager(newSyncStatus *eth.SyncStatus, epoch uint64) (skipDrain bool) {
 	// Lock order: streamer before channelMgr so the clear + re-anchor below stay atomic
 	// without deadlocking.
 	l.espressoStreamerMutex.Lock()
 	defer l.espressoStreamerMutex.Unlock()
+	if l.espressoResetPending {
+		return true
+	}
 	if l.espressoClearEpoch != epoch {
 		l.Log.Info("State cleared before syncing the channel manager, refreshing sync status next tick")
 		return true
@@ -620,6 +624,9 @@ func (l *BatchSubmitter) espressoLoadBatch(ctx context.Context, status *eth.Sync
 	l.espressoStreamerMutex.Lock()
 	defer l.espressoStreamerMutex.Unlock()
 
+	if l.espressoResetPending {
+		return espressoLoadStop
+	}
 	if l.espressoClearEpoch != epoch {
 		l.Log.Info("State cleared during the drain, refreshing sync status next tick")
 		return espressoLoadStop
@@ -677,6 +684,45 @@ func (l *BatchSubmitter) espressoLoadBatch(ctx context.Context, status *eth.Sync
 	return espressoLoadAdded
 }
 
+// espressoRequestResetIfEpochMatches asks loading to reset consumer state only
+// if the queueing snapshot is current. Pending pauses new queueing and publication.
+func (l *BatchSubmitter) espressoRequestResetIfEpochMatches(ctx context.Context, expectedEpoch uint64) {
+	l.espressoStreamerMutex.Lock()
+	defer l.espressoStreamerMutex.Unlock()
+	if ctx.Err() == nil && l.espressoClearEpoch == expectedEpoch && !l.espressoResetPending {
+		l.espressoResetPending = true
+	}
+}
+
+// espressoResetIfPending is called only by loading, which owns consumer resets.
+func (l *BatchSubmitter) espressoResetIfPending(ctx context.Context) bool {
+	l.espressoStreamerMutex.Lock()
+	pending := l.espressoResetPending
+	l.espressoStreamerMutex.Unlock()
+	if pending {
+		l.clearState(ctx)
+	}
+	return pending
+}
+
+// espressoQueueingPaused rejects work based on a pending or completed reset.
+func (l *BatchSubmitter) espressoQueueingPaused(epoch uint64) bool {
+	l.espressoStreamerMutex.Lock()
+	defer l.espressoStreamerMutex.Unlock()
+	return l.espressoResetPending || l.espressoClearEpoch != epoch
+}
+
+// espressoTryPublishSignal avoids triggering publication of pre-reset state
+// while the reset is waiting for its target. The send is nonblocking, so reset
+// ownership is delayed only for this check and signal.
+func (l *BatchSubmitter) espressoTryPublishSignal(publishSignal chan pubInfo) {
+	l.espressoStreamerMutex.Lock()
+	defer l.espressoStreamerMutex.Unlock()
+	if !l.espressoResetPending {
+		l.tryPublishSignal(publishSignal, pubInfo{})
+	}
+}
+
 // Periodically refreshes the sync status and drains the Espresso streamer of any
 // batches that extend the tip it is tracking.
 // Owns publishSignal and unsafeBytesUpdated: it is their only closer, so the loops
@@ -689,6 +735,9 @@ func (l *BatchSubmitter) espressoBatchLoadingLoop(ctx context.Context, wg *sync.
 	defer ticker.Stop()
 	defer close(publishSignal)
 	defer close(unsafeBytesUpdated)
+	// Queueing shares ctx, so cancellation prevents late requests while the
+	// loading owner finishes pending cleanup before closing its output channels.
+	defer l.espressoResetIfPending(ctx)
 
 	for {
 		select {
@@ -697,9 +746,17 @@ func (l *BatchSubmitter) espressoBatchLoadingLoop(ctx context.Context, wg *sync.
 			// tick makes the snapshot's LocalSafeL2 untrustworthy as the drain floor.
 			l.espressoStreamerMutex.Lock()
 			epoch := l.espressoClearEpoch
+			resetPending := l.espressoResetPending
 			l.espressoStreamerMutex.Unlock()
+			if resetPending {
+				l.clearState(ctx)
+				continue
+			}
 
 			newSyncStatus, err := l.getSyncStatus(ctx)
+			if l.espressoResetIfPending(ctx) {
+				continue // The reset invalidated this tick's sync-status snapshot.
+			}
 			if err != nil {
 				l.degradedLog.Warn(l.Log, "syncStatusErr/espressoBatchLoading", "failed to refresh sync status", "err", err)
 				continue
@@ -712,7 +769,8 @@ func (l *BatchSubmitter) espressoBatchLoadingLoop(ctx context.Context, wg *sync.
 			// would be republished. Skip loading, but keep signaling publication
 			// of existing work as the base driver does while out of sync.
 			if l.espressoSyncChannelManager(newSyncStatus, epoch) {
-				l.tryPublishSignal(publishSignal, pubInfo{})
+				l.espressoResetIfPending(ctx)
+				l.espressoTryPublishSignal(publishSignal)
 				continue
 			}
 
@@ -720,12 +778,13 @@ func (l *BatchSubmitter) espressoBatchLoadingLoop(ctx context.Context, wg *sync.
 
 		drain:
 			for {
+				if l.espressoResetIfPending(ctx) {
+					break drain
+				}
 				switch l.espressoLoadBatch(ctx, newSyncStatus, epoch) {
 				case espressoLoadStop:
 					break drain
 				case espressoLoadReset:
-					// The helper releases the streamer lock before clearState
-					// acquires it again to clear and re-anchor.
 					l.clearState(ctx)
 					break drain
 				case espressoLoadAdded:
@@ -737,8 +796,9 @@ func (l *BatchSubmitter) espressoBatchLoadingLoop(ctx context.Context, wg *sync.
 					}
 				}
 			}
+			l.espressoResetIfPending(ctx)
 			l.sendToThrottlingLoop(unsafeBytesUpdated)
-			l.tryPublishSignal(publishSignal, pubInfo{})
+			l.espressoTryPublishSignal(publishSignal)
 
 		case <-ctx.Done():
 			l.Log.Info("espressoBatchLoadingLoop returning")
@@ -753,19 +813,24 @@ type BlockLoader struct {
 	batcher        *BatchSubmitter
 }
 
-// reset drops the loader's queued-block state and clears the channel manager,
-// re-anchoring the streamer to the safe head. It blocks until the clear succeeds
-// or ctx is cancelled, pausing queueing and loading while reset RPCs retry.
-func (l *BlockLoader) reset(ctx context.Context) {
+// reset drops queue-local history and requests consumer recovery from loading.
+// Queueing pauses at its boundaries until the pending reset completes.
+func (l *BlockLoader) reset(ctx context.Context, epoch uint64) {
 	l.prevSyncStatus = nil
 	l.queuedBlocks = nil
-	l.batcher.clearState(ctx)
+	l.batcher.espressoRequestResetIfEpochMatches(ctx, epoch)
 }
 
-func (l *BlockLoader) EnqueueBlocks(ctx context.Context, blocksToQueue inclusiveBlockRange) {
+func (l *BlockLoader) EnqueueBlocks(ctx context.Context, blocksToQueue inclusiveBlockRange, epoch uint64) {
 	l.batcher.Log.Debug("Loading and queueing blocks", "range", blocksToQueue)
 	for i := blocksToQueue.start; i <= blocksToQueue.end; i++ {
+		if l.batcher.espressoQueueingPaused(epoch) {
+			break // The range was computed before the reset; fetch fresh status.
+		}
 		block, err := l.batcher.fetchBlock(ctx, i)
+		if l.batcher.espressoQueueingPaused(epoch) {
+			break
+		}
 		if err != nil {
 			l.batcher.degradedLog.Warn(l.batcher.Log, "fetchBlockErr", "Failed to fetch block", "err", err)
 			break
@@ -778,7 +843,7 @@ func (l *BlockLoader) EnqueueBlocks(ctx context.Context, blocksToQueue inclusive
 
 		if len(l.queuedBlocks) > 0 && block.ParentHash() != l.queuedBlocks[len(l.queuedBlocks)-1].Hash {
 			l.batcher.Log.Warn("Found L2 reorg", "block_number", i)
-			l.reset(ctx)
+			l.reset(ctx, epoch)
 			break
 		}
 
@@ -937,7 +1002,17 @@ func (l *BatchSubmitter) espressoBatchQueueingLoop(ctx context.Context, wg *sync
 	for {
 		select {
 		case <-ticker.C:
+			l.espressoStreamerMutex.Lock()
+			epoch := l.espressoClearEpoch
+			pending := l.espressoResetPending
+			l.espressoStreamerMutex.Unlock()
+			if pending {
+				continue
+			}
 			newSyncStatus, err := l.getSyncStatus(ctx)
+			if l.espressoQueueingPaused(epoch) {
+				continue
+			}
 			if err != nil {
 				l.degradedLog.Warn(l.Log, "syncStatusErr/espressoBatchQueueing", "Couldn't get sync status", "error", err)
 				continue
@@ -954,7 +1029,7 @@ func (l *BatchSubmitter) espressoBatchQueueingLoop(ctx context.Context, wg *sync
 
 			if action == ActionEnqueue {
 				numEnqueuedBlocksBefore := len(loader.queuedBlocks)
-				loader.EnqueueBlocks(ctx, blocksToQueue)
+				loader.EnqueueBlocks(ctx, blocksToQueue, epoch)
 				numEnqueuedBlocksAfter := len(loader.queuedBlocks)
 
 				// This is a check to help us determine whether we're able to
@@ -967,7 +1042,7 @@ func (l *BatchSubmitter) espressoBatchQueueingLoop(ctx context.Context, wg *sync
 					l.Log.Debug("Could not enqueue all blocks to Espresso", "enqueued", enqueued, "attempted", blocksToQueue.numBlocks())
 				}
 			} else if action == ActionReset {
-				loader.reset(ctx)
+				loader.reset(ctx, epoch)
 			}
 
 		case <-ctx.Done():
