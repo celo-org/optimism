@@ -28,6 +28,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-service/testlog"
 	"github.com/ethereum-optimism/optimism/op-service/testutils"
 	"github.com/ethereum-optimism/optimism/op-service/txmgr"
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -162,6 +163,11 @@ func (q *MockTxQueue) Send(ref txRef, candidate txmgr.TxCandidate, receiptCh cha
 }
 
 func (q *MockTxQueue) SendPair(firstRef txRef, first txmgr.TxCandidate, firstCh chan txmgr.TxReceipt[txRef], secondRef txRef, second txmgr.TxCandidate, secondCh chan txmgr.TxReceipt[txRef]) {
+	q.m.Store(firstRef.id.String(), first)
+	q.m.Store(secondRef.id.String(), second)
+}
+
+func (q *MockTxQueue) SendSerialPair(firstRef txRef, first txmgr.TxCandidate, firstCh chan txmgr.TxReceipt[txRef], secondRef txRef, second txmgr.TxCandidate, secondCh chan txmgr.TxReceipt[txRef]) {
 	q.m.Store(firstRef.id.String(), first)
 	q.m.Store(secondRef.id.String(), second)
 }
@@ -504,7 +510,9 @@ func TestBatchSubmitter_CriticalError(t *testing.T) {
 // ======= ALTDA TESTS =======
 
 // fakeL1Client is just a dummy struct. All fault injection is done via the fakeTxMgr (which doesn't interact with this fakeL1Client).
-type fakeL1Client struct{}
+type fakeL1Client struct {
+	bind.ContractBackend
+}
 
 func (f *fakeL1Client) HeaderByNumber(ctx context.Context, number *big.Int) (*types.Header, error) {
 	if number == nil {
@@ -813,4 +821,29 @@ func TestBatchSubmitter_AltDA_FailureCase4_FailedBlobSubmission(t *testing.T) {
 
 	require.Equal(t, 4, mockAltDAClient.StoreCount)
 	require.Equal(t, uint64(4), fakeTxMgr.Nonce)
+}
+
+// TestNewBatchSubmitter_BindsBatchAuthenticator covers callers that build the
+// driver without BatcherService: with no binding passed in, NewBatchSubmitter
+// must bind the BatchAuthenticator from the rollup config. A nil binding would
+// make a fallback batcher skip authentication after Espresso activation.
+func TestNewBatchSubmitter_BindsBatchAuthenticator(t *testing.T) {
+	bs, _ := setup(t, nil)
+	require.Nil(t, bs.batchAuth, "a chain without a BatchAuthenticator gets no binding")
+
+	cfg := *defaultTestRollupConfig
+	cfg.BatchAuthenticatorAddress = testAuthAddr
+	bs = NewBatchSubmitter(DriverSetup{
+		Log:          testlog.Logger(t, log.LevelDebug),
+		Metr:         metrics.NoopMetrics,
+		RollupConfig: &cfg,
+		Config: BatcherConfig{
+			ThrottleParams: config.ThrottleParams{
+				ControllerType: config.StepControllerType,
+			},
+		},
+		ChannelConfig: defaultTestChannelConfig(),
+	})
+	require.NotNil(t, bs.batchAuth)
+	require.Equal(t, testAuthAddr, bs.batchAuth.addr)
 }

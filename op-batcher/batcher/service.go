@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
+	espressoLightClient "github.com/EspressoSystems/espresso-network/sdks/go/light-client"
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	altda "github.com/ethereum-optimism/optimism/op-alt-da"
@@ -20,6 +20,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-node/rollup"
 	"github.com/ethereum-optimism/optimism/op-node/rollup/derive"
 	"github.com/ethereum-optimism/optimism/op-service/cliapp"
+	opcrypto "github.com/ethereum-optimism/optimism/op-service/crypto"
 	"github.com/ethereum-optimism/optimism/op-service/dial"
 	"github.com/ethereum-optimism/optimism/op-service/eth"
 	"github.com/ethereum-optimism/optimism/op-service/httputil"
@@ -51,6 +52,11 @@ type BatcherConfig struct {
 
 	// For throttling DA. See CLIConfig in config.go for details on these parameters.
 	ThrottleParams config.ThrottleParams
+
+	// Espresso groups all TEE-batcher-specific configuration. Defined in
+	// espresso_service.go to keep the upstream Optimism field block compact.
+	// Zero-valued when --espresso.enabled=false.
+	Espresso EspressoBatcherConfig
 }
 
 // BatcherService represents a full batch-submitter instance and its resources,
@@ -81,6 +87,20 @@ type BatcherService struct {
 	stopped         atomic.Bool
 
 	NotSubmittingOnStart bool
+
+	// Espresso runtime state. Defined in espresso_service.go to keep the
+	// upstream Optimism field block compact. EspressoClient and
+	// EspressoLightClient are nil when --espresso.enabled=false.
+	EspressoClient      espressoRuntimeClient
+	EspressoLightClient *espressoLightClient.LightclientCaller
+	// EspressoL1Client backs the light-client reads; non-nil only when
+	// --espresso.l1-url points at a different RPC than --l1-eth-rpc.
+	EspressoL1Client *ethclient.Client
+	opcrypto.ChainSigner
+	Attestation []byte
+	// batchAuth is the binding to the BatchAuthenticator contract, built from
+	// the rollup config by initBatchAuthenticator. Nil when the chain has none.
+	batchAuth *batchAuthenticator
 }
 
 type DriverSetupOption func(setup *DriverSetup)
@@ -170,7 +190,10 @@ func (bs *BatcherService) initFromCLIConfig(ctx context.Context, closeApp contex
 	if err := bs.initRollupConfig(ctx); err != nil {
 		return fmt.Errorf("failed to load rollup config: %w", err)
 	}
-	if err := bs.checkEspressoDataAvailability(cfg); err != nil {
+	if err := bs.initBatchAuthenticator(); err != nil {
+		return err
+	}
+	if err := bs.checkEspressoBatchAuthenticator(cfg); err != nil {
 		return err
 	}
 	if err := bs.checkFallbackAuthConfirmations(cfg); err != nil {
@@ -192,6 +215,9 @@ func (bs *BatcherService) initFromCLIConfig(ctx context.Context, closeApp contex
 	}
 	if err := bs.initPProf(cfg); err != nil {
 		return fmt.Errorf("failed to init profiling: %w", err)
+	}
+	if err := bs.initEspresso(ctx, cfg); err != nil {
+		return fmt.Errorf("failed to init Espresso: %w", err)
 	}
 	bs.initDriver(opts...)
 	if err := bs.initRPCServer(cfg); err != nil {
@@ -264,26 +290,20 @@ func (bs *BatcherService) initRollupConfig(ctx context.Context) error {
 	return nil
 }
 
-// checkEspressoDataAvailability enforces the calldata-only DA restriction of the
-// Espresso integration: from Espresso activation the derivation
-// pipeline drops blob batch transactions because the Celo fault-proof host cannot
-// retrieve blob contents. A blob- or auto-configured batcher would have every blob
-// batch silently ignored by verifiers once the fork activates: the safe head stalls
-// for one sequence window, then verifiers force empty batches and reorg away the
-// unsafe chain, discarding the transactions in it. Refuse to start instead.
+// checkEspressoBatchAuthenticator refuses to start an Espresso (TEE) batcher
+// on a chain with no BatchAuthenticator: without one it would sign and send
+// every authentication to the zero address, where it succeeds as a no-op, so
+// each batch pays gas for an authentication that does nothing.
 //
-// Deliberately broader than derivation's gate, which drops blobs only once Espresso
-// is active: a proof walks back channel_timeout L1 blocks into pre-fork territory, and
-// this check is the only thing keeping blob batches out of that window. Do not narrow
-// it to IsEspresso.
-func (bs *BatcherService) checkEspressoDataAvailability(cfg *CLIConfig) error {
-	if bs.RollupConfig.EspressoTime == nil {
+// The fallback batcher is exempt. Pre-fork it runs as a vanilla upstream
+// batcher, so a zero address there is legitimate.
+func (bs *BatcherService) checkEspressoBatchAuthenticator(cfg *CLIConfig) error {
+	if !cfg.Espresso.Enabled {
 		return nil
 	}
-	if cfg.DataAvailabilityType != flags.CalldataType {
-		return fmt.Errorf("data availability type %q is not supported on chains with Espresso scheduled: "+
-			"batch data must be posted as calldata only (blob DA is dropped by post-Espresso derivation)",
-			cfg.DataAvailabilityType)
+	if bs.batchAuth == nil {
+		return errors.New("--espresso.enabled requires a BatchAuthenticator, but the rollup config has none " +
+			"(BatchAuthenticatorAddress is zero)")
 	}
 	return nil
 }
@@ -292,21 +312,15 @@ func (bs *BatcherService) checkEspressoDataAvailability(cfg *CLIConfig) error {
 // confirmations leaves enough headroom inside BatchAuthLookbackWindow for the
 // batch tx to land after its auth tx (see sendTxWithFallbackAuth). The bound
 // only applies when the BatchAuthenticator is configured on the chain, which
-// is only known once the rollup config is loaded.
-//
-// While calldata-only DA is enforced this cannot return an error: it runs after
-// checkEspressoDataAvailability, which rejects the one configuration the bound
-// applies to, a scheduled EspressoTime with a non-calldata DA type. It is kept as a
-// second line of defence and applies again if the restriction is ever lifted.
+// is only known once the rollup config is loaded
 func (bs *BatcherService) checkFallbackAuthConfirmations(cfg *CLIConfig) error {
-	if bs.RollupConfig.BatchAuthenticatorAddress == (common.Address{}) {
+	if bs.batchAuth == nil {
 		return nil
 	}
 	// Fallback auth is gated behind the EspressoTime hardfork
 	// (dispatchAuthenticatedSendTx): with no activation scheduled no
-	// auth→batch pair can be emitted, so the bound does not apply. A scheduled
-	// activation counts the same as an active one, since it switches the send
-	// path mid-run.
+	// auth→batch pair can be emitted, so the bound does not apply. A future
+	// activation must still be checked — it switches the send path mid-run.
 	if bs.RollupConfig.EspressoTime == nil {
 		return nil
 	}
@@ -482,6 +496,7 @@ func (bs *BatcherService) initDriver(opts ...DriverSetupOption) {
 		ChannelConfig:    bs.ChannelConfig,
 		AltDA:            bs.AltDA,
 	}
+	bs.applyEspressoDriverSetup(&ds)
 	for _, opt := range opts {
 		opt(&ds)
 	}
@@ -591,6 +606,9 @@ func (bs *BatcherService) Stop(ctx context.Context) error {
 
 	if bs.L1Client != nil {
 		bs.L1Client.Close()
+	}
+	if bs.EspressoL1Client != nil {
+		bs.EspressoL1Client.Close()
 	}
 	if bs.EndpointProvider != nil {
 		bs.EndpointProvider.Close()

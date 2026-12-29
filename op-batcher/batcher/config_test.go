@@ -93,8 +93,35 @@ func TestBatcherConfigMaxL1TxSize(t *testing.T) {
 	}
 }
 
-// Set current
-var maxBlobsPerBlock = params.DefaultPragueBlobConfig.Max
+// The L1 txpool refuses blob txs with more blobs than this.
+var maxBlobsPerTx = params.BlobTxMaxBlobs
+
+// TestBatcherConfigTargetNumFramesBlobLimit checks which DA types the per-tx blob limit
+// applies to. TestBatcherConfig covers the blobs type above the limit.
+func TestBatcherConfigTargetNumFramesBlobLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		daType  flags.DataAvailabilityType
+		frames  int
+		wantErr bool
+	}{
+		{name: "blobs at the per-tx limit", daType: flags.BlobsType, frames: maxBlobsPerTx},
+		{name: "auto above the per-tx limit", daType: flags.AutoType, frames: maxBlobsPerTx + 1, wantErr: true},
+		{name: "calldata is not limited", daType: flags.CalldataType, frames: maxBlobsPerTx + 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := validBatcherConfig()
+			cfg.DataAvailabilityType = tc.daType
+			cfg.TargetNumFrames = tc.frames
+			if tc.wantErr {
+				require.ErrorContains(t, cfg.Check(), fmt.Sprintf("too many frames for blob transactions, max %d", maxBlobsPerTx))
+			} else {
+				require.NoError(t, cfg.Check())
+			}
+		})
+	}
+}
 
 func TestBatcherConfig(t *testing.T) {
 	tests := []struct {
@@ -148,12 +175,12 @@ func TestBatcherConfig(t *testing.T) {
 			errString: "TargetNumFrames must be at least 1",
 		},
 		{
-			name: fmt.Sprintf("larger %d TargetNumFrames for blobs", maxBlobsPerBlock),
+			name: fmt.Sprintf("larger %d TargetNumFrames for blobs", maxBlobsPerTx),
 			override: func(c *batcher.CLIConfig) {
-				c.TargetNumFrames = maxBlobsPerBlock + 1
+				c.TargetNumFrames = maxBlobsPerTx + 1
 				c.DataAvailabilityType = flags.BlobsType
 			},
-			errString: fmt.Sprintf("too many frames for blob transactions, max %d", maxBlobsPerBlock),
+			errString: fmt.Sprintf("too many frames for blob transactions, max %d", maxBlobsPerTx),
 		},
 		{
 			name: "invalid compr ratio for ratio compressor",

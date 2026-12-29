@@ -115,8 +115,31 @@ type TxManager interface {
 	// nonce is reset and in-flight legs are left to resolve in the pool.
 	//
 	// Blob candidates are not supported: the cancellation no-op cannot replace a
-	// blob transaction.
+	// blob transaction. Use SendSerialPairAsync for a blob second leg.
 	SendPairAsync(ctx context.Context, first TxCandidate, second TxCandidate, firstCh chan SendResponse, secondCh chan SendResponse)
+
+	// SendSerialPairAsync submits two transactions as an ordered pair whose second
+	// leg is broadcast only after the first has confirmed and succeeded. Both legs
+	// are crafted synchronously, with nonces assigned in argument order, before
+	// either is broadcast, so a second leg that cannot be built (a signer that
+	// refuses it, fees above the limits) fails the pair with nothing sent.
+	//
+	// Use it where SendPairAsync cannot be used: for a blob second leg, which the L1
+	// pool refuses while a non-blob tx from the same account is pending. The second
+	// leg's fees are set when it is crafted, before the first leg's confirmation
+	// wait, and are not refreshed at broadcast: if L1 fees rose in the meantime, the
+	// first bump comes one resubmission timeout after the second leg is broadcast.
+	//
+	// The caller must not send any other tx from this account until both responses
+	// have arrived. A tx sent in the meantime takes a nonce after the held-back second
+	// leg and is broadcast at once, and if it is a non-blob tx the pool then refuses
+	// the second leg.
+	//
+	// If the first leg fails, or mines but reverts, the second leg is never
+	// broadcast and its response carries ErrPairLegCancelled. Any failure resets the
+	// nonce, as Send does. Both response channels must be buffered; exactly one
+	// response is delivered on each.
+	SendSerialPairAsync(ctx context.Context, first TxCandidate, second TxCandidate, firstCh chan SendResponse, secondCh chan SendResponse)
 
 	// ChainID returns the chain this tx-manager is connected to
 	ChainID() eth.ChainID

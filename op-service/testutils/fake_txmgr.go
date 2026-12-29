@@ -64,6 +64,10 @@ func (f *FakeTxMgr) SendPairAsync(ctx context.Context, first txmgr.TxCandidate, 
 	f.SendAsync(ctx, first, firstCh)
 	f.SendAsync(ctx, second, secondCh)
 }
+
+func (f *FakeTxMgr) SendSerialPairAsync(ctx context.Context, first txmgr.TxCandidate, second txmgr.TxCandidate, firstCh chan txmgr.SendResponse, secondCh chan txmgr.SendResponse) {
+	panic("unimplemented")
+}
 func (f *FakeTxMgr) ChainID() eth.ChainID {
 	return f.chainId
 }

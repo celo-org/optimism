@@ -173,27 +173,103 @@ func (m *SimpleTxManager) SendPairAsync(
 		return
 	}
 
-	prepareCtx, cancel := getContext(ctx, m.cfg.TxSendTimeout)
-	tx1, err := m.prepare(prepareCtx, firstCandidate)
-	cancel()
-	if err != nil {
-		m.resetNonce()
-		respondErr(err, fmt.Errorf("%w: first leg preparation failed: %w", ErrPairLegCancelled, err))
-		return
-	}
-
-	prepareCtx, cancel = getContext(ctx, m.cfg.TxSendTimeout)
-	tx2, err := m.prepare(prepareCtx, secondCandidate)
-	cancel()
-	if err != nil {
-		m.resetNonce()
-		respondErr(fmt.Errorf("pair aborted before broadcast: second leg preparation failed: %w", err), err)
+	tx1, tx2, err1, err2 := m.preparePair(ctx, firstCandidate, secondCandidate)
+	if err1 != nil || err2 != nil {
+		respondErr(err1, err2)
 		return
 	}
 
 	m.metr.RecordPendingTx(m.pending.Add(2))
 
 	go m.sendPair(ctx, tx1, tx2, firstRespCh, secondRespCh)
+}
+
+// preparePair crafts both legs of a pair, assigning nonces in argument order. If
+// either leg cannot be crafted it resets the nonce and returns the error to deliver on
+// each leg's channel; neither leg has been broadcast.
+func (m *SimpleTxManager) preparePair(ctx context.Context, first, second TxCandidate) (tx1, tx2 *types.Transaction, err1, err2 error) {
+	prepareCtx, cancel := getContext(ctx, m.cfg.TxSendTimeout)
+	tx1, err := m.prepare(prepareCtx, first)
+	cancel()
+	if err != nil {
+		m.resetNonce()
+		return nil, nil, err, fmt.Errorf("%w: first leg preparation failed: %w", ErrPairLegCancelled, err)
+	}
+
+	prepareCtx, cancel = getContext(ctx, m.cfg.TxSendTimeout)
+	tx2, err = m.prepare(prepareCtx, second)
+	cancel()
+	if err != nil {
+		m.resetNonce()
+		return nil, nil, fmt.Errorf("pair aborted before broadcast: second leg preparation failed: %w", err), err
+	}
+	return tx1, tx2, nil, nil
+}
+
+// SendSerialPairAsync implements TxManager.SendSerialPairAsync — see the interface
+// doc for the contract. It crafts both legs synchronously and hands them to
+// sendSerialPair.
+func (m *SimpleTxManager) SendSerialPairAsync(
+	ctx context.Context,
+	firstCandidate TxCandidate,
+	secondCandidate TxCandidate,
+	firstRespCh chan SendResponse,
+	secondRespCh chan SendResponse,
+) {
+	if cap(firstRespCh) == 0 || cap(secondRespCh) == 0 {
+		panic("SendSerialPairAsync: channels must be buffered")
+	}
+
+	// refuse new requests if the tx manager is closed
+	if m.closed.Load() {
+		firstRespCh <- SendResponse{Err: ErrClosed}
+		secondRespCh <- SendResponse{Err: ErrClosed}
+		return
+	}
+
+	tx1, tx2, err1, err2 := m.preparePair(ctx, firstCandidate, secondCandidate)
+	if err1 != nil || err2 != nil {
+		firstRespCh <- SendResponse{Err: err1}
+		secondRespCh <- SendResponse{Err: err2}
+		return
+	}
+
+	m.metr.RecordPendingTx(m.pending.Add(2))
+
+	go m.sendSerialPair(ctx, tx1, tx2, firstRespCh, secondRespCh)
+}
+
+// sendSerialPair broadcasts the first leg, waits for it to confirm, and only then
+// broadcasts the second. If the first leg fails, or mines but reverts, the second is
+// never broadcast. Any failure resets the nonce, as Send does: the unbroadcast second
+// leg's nonce must be released, and a leg that failed in flight is in an unknown state
+// in the pool. Unlike sendPair, no no-op repair is needed: the second leg is broadcast
+// only after its own first leg succeeded, so it can never mine paired with another
+// pair's first leg.
+func (m *SimpleTxManager) sendSerialPair(ctx context.Context, tx1, tx2 *types.Transaction, ch1, ch2 chan SendResponse) {
+	defer func() { m.metr.RecordPendingTx(m.pending.Add(-2)) }()
+
+	ctx1, cancel1 := getContext(ctx, m.cfg.TxSendTimeout)
+	receipt1, err1 := m.sendTx(ctx1, tx1)
+	cancel1()
+	if err1 != nil || receipt1.Status != types.ReceiptStatusSuccessful {
+		m.l.Warn("serial pair first leg failed; not sending second leg",
+			"firstNonce", tx1.Nonce(), "secondNonce", tx2.Nonce(),
+			"err", err1, "reverted", err1 == nil)
+		m.resetNonce()
+		ch1 <- SendResponse{Receipt: receipt1, Nonce: tx1.Nonce(), Err: err1}
+		ch2 <- SendResponse{Nonce: tx2.Nonce(), Err: fmt.Errorf("%w: second leg not sent", ErrPairLegCancelled)}
+		return
+	}
+
+	ctx2, cancel2 := getContext(ctx, m.cfg.TxSendTimeout)
+	receipt2, err2 := m.sendTx(ctx2, tx2)
+	cancel2()
+	if err2 != nil {
+		m.resetNonce()
+	}
+	ch1 <- SendResponse{Receipt: receipt1, Nonce: tx1.Nonce()}
+	ch2 <- SendResponse{Receipt: receipt2, Nonce: tx2.Nonce(), Err: err2}
 }
 
 // cancelPairNonce consumes target's nonce on chain by publishing a fee-bumped

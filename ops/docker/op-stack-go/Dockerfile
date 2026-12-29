@@ -15,6 +15,9 @@ ARG TARGET_BASE_IMAGE=alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4b
 # /bin/sh entrypoint, plus a bundled musl loader for the musl-linked cannon embeds.
 ARG CHALLENGER_TARGET_BASE_IMAGE=chainguard/wolfi-base:latest@sha256:02dab76bd852a70556b5b2002195c8a5fdab77d323c433bf6642aab080489795
 
+# Base for the Espresso Nitro enclave targets.
+ARG ENCLAVE_BASE_IMAGE=alpine:3.22
+
 # builder_foundry does not need to be built on $BUILDPLATFORM, as foundry produces static binaries.
 FROM alpine:3.21 AS builder_foundry
 
@@ -153,6 +156,10 @@ FROM --platform=$BUILDPLATFORM builder AS op-batcher-builder
 ARG OP_BATCHER_VERSION=v0.0.0
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
   cd op-batcher && GOOS=$TARGETOS GOARCH=$TARGETARCH GITCOMMIT=$GIT_COMMIT GITDATE=$GIT_DATE VERSION="$OP_BATCHER_VERSION" just op-batcher
+
+FROM --platform=$BUILDPLATFORM builder AS enclave-tools-builder
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+  cd op-batcher && GOOS=$TARGETOS GOARCH=$TARGETARCH GITCOMMIT=$GIT_COMMIT GITDATE=$GIT_DATE just enclave-tools
 
 FROM --platform=$BUILDPLATFORM builder AS op-proposer-builder
 ARG OP_PROPOSER_VERSION=v0.0.0
@@ -344,6 +351,29 @@ FROM target-base AS op-batcher-target
 USER 0
 COPY --from=op-batcher-builder /app/op-batcher/bin/op-batcher /usr/local/bin/
 CMD ["op-batcher"]
+
+# Runs inside the AWS Nitro enclave.
+FROM $ENCLAVE_BASE_IMAGE AS op-batcher-enclave-app
+RUN apk add --no-cache libgcc bash socat trurl
+COPY --from=op-batcher-builder /app/op-batcher/bin/op-batcher /usr/local/bin/
+COPY op-batcher/enclave-entrypoint.bash /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+ENTRYPOINT ["/app/entrypoint.sh"]
+
+# Runs outside the enclave (published as op-batcher-tee).
+# enclave-tools shells out to `enclaver` on $PATH to build the EIF. The version here
+# MUST match the one the EIF is actually built with, since enclaver feeds PCR0: the
+# CI build pipeline (EspressoSystems/tee-image-builder) pins v0.5.0.
+FROM $ENCLAVE_BASE_IMAGE AS op-batcher-enclave-target
+ARG ENCLAVER_VERSION=v0.5.0
+ARG ENCLAVER_SHA256=c1a09f9dc4c687bf321bbfa0cf42451a3b1618457e21c39498884cd3bce0b3e3
+RUN apk add --no-cache libgcc docker curl
+RUN curl -fsSL "https://github.com/enclaver-io/enclaver/releases/download/${ENCLAVER_VERSION}/enclaver-linux-x86_64-${ENCLAVER_VERSION}.tar.gz" -o /tmp/enclaver.tar.gz \
+  && echo "${ENCLAVER_SHA256}  /tmp/enclaver.tar.gz" | sha256sum -c \
+  && tar xz --strip-components=1 -C /usr/local/bin "enclaver-linux-x86_64-${ENCLAVER_VERSION}/enclaver" < /tmp/enclaver.tar.gz \
+  && rm -f /tmp/enclaver.tar.gz
+COPY --from=enclave-tools-builder /app/op-batcher/bin/enclave-tools /usr/local/bin/
+CMD ["enclave-tools"]
 
 FROM target-base AS op-proposer-target
 USER 0

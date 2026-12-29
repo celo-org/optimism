@@ -83,6 +83,10 @@ func (f fakeTxMgr) SendPairAsync(ctx context.Context, first txmgr.TxCandidate, s
 	panic("unimplemented")
 }
 
+func (f fakeTxMgr) SendSerialPairAsync(ctx context.Context, first txmgr.TxCandidate, second txmgr.TxCandidate, firstCh chan txmgr.SendResponse, secondCh chan txmgr.SendResponse) {
+	panic("unimplemented")
+}
+
 func (f fakeTxMgr) Close() {
 }
 

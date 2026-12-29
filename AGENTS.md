@@ -78,6 +78,10 @@ directly.
 To watch for *review* activity, use the
 [`watch-reviews` skill](.claude/skills/watch-reviews/SKILL.md).
 
+## Test Documentation
+
+Always add a short comment above each test function explaining the scenario and expected behavior. Keep these comments accurate when updating tests; describe the regression or invariant rather than merely restating the function name.
+
 ## Subdirectory Instructions
 
 Some subdirectories have their own CLAUDE.md with domain-specific conventions. Read the relevant file before working in that area — do not read them all upfront.
