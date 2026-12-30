@@ -468,10 +468,15 @@ func (m *SimpleTxManager) craftTx(ctx context.Context, candidate TxCandidate) (*
 
 	var sidecar *types.BlobTxSidecar
 	var blobHashes []common.Hash
+	var blobFeeCap *big.Int
 	if isBlobTx {
 		if candidate.To == nil {
 			return nil, errors.New("blob txs cannot deploy contracts")
 		}
+		if blobBaseFee == nil {
+			return nil, errors.New("expected non-nil blobBaseFee")
+		}
+		blobFeeCap = m.calcBlobFeeCap(blobBaseFee)
 
 		// Use configuration to determine whether to enable cell proofs.
 		// We add a 12s buffer, because cell proofs are likely _not_
@@ -484,17 +489,13 @@ func (m *SimpleTxManager) craftTx(ctx context.Context, candidate TxCandidate) (*
 		}
 	}
 
-	candidate.GasLimit, err = m.estimateOrValidateCandidateTxGas(ctx, candidate, gasTipCap, gasFeeCap, blobHashes, blobBaseFee)
+	candidate.GasLimit, err = m.estimateOrValidateCandidateTxGas(ctx, candidate, gasTipCap, gasFeeCap, blobHashes, blobFeeCap)
 	if err != nil {
 		return nil, err
 	}
 
 	var txMessage types.TxData
 	if isBlobTx {
-		if blobBaseFee == nil {
-			return nil, errors.New("expected non-nil blobBaseFee")
-		}
-		blobFeeCap := m.calcBlobFeeCap(blobBaseFee)
 		message := &types.BlobTx{
 			To:         *candidate.To,
 			Data:       candidate.TxData,
@@ -524,7 +525,10 @@ func (m *SimpleTxManager) craftTx(ctx context.Context, candidate TxCandidate) (*
 // estimateOrValidateCandidateTxGas either:
 // a) validates and returns the candidate.GasLimit (if set) using CallContract
 // b) estimates the gas limit using backend.EstimatGas and returns it.
-func (m *SimpleTxManager) estimateOrValidateCandidateTxGas(ctx context.Context, candidate TxCandidate, gasTipCap, gasFeeCap *big.Int, blobHashes []common.Hash, blobBaseFee *big.Int) (uint64, error) {
+//
+// The fee caps must be those of the actual transaction. In particular, a blobFeeCap equal to the
+// current blob base fee would make the call fail whenever a new block raises that fee.
+func (m *SimpleTxManager) estimateOrValidateCandidateTxGas(ctx context.Context, candidate TxCandidate, gasTipCap, gasFeeCap *big.Int, blobHashes []common.Hash, blobFeeCap *big.Int) (uint64, error) {
 	// Calculate the intrinsic gas for the transaction
 	callMsg := ethereum.CallMsg{
 		From:      m.cfg.From,
@@ -535,7 +539,7 @@ func (m *SimpleTxManager) estimateOrValidateCandidateTxGas(ctx context.Context, 
 		Value:     candidate.Value,
 	}
 	if len(blobHashes) > 0 {
-		callMsg.BlobGasFeeCap = blobBaseFee
+		callMsg.BlobGasFeeCap = blobFeeCap
 		callMsg.BlobHashes = blobHashes
 	}
 	// If the gas limit is set, we can use that as the gas
