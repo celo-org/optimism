@@ -9,6 +9,7 @@ import (
 	"math/big"
 	_ "net/http/pprof"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -163,6 +164,11 @@ type BatchSubmitter struct {
 	// RPCs and reset retry waits; channelMgrMutex only covers in-memory work.
 	espressoStreamerMutex sync.Mutex
 	espressoClearEpoch    uint64 // bumped by every clearState; invalidates stale loading snapshots
+
+	// batchAuthEnforced memoizes the first time derive.IsEspressoAuthEnforced was
+	// observed true at the L1 tip; enforcement is monotone in time, so once set the
+	// publish gate skips the per-tick tip fetch (see isBatchAuthEnforcedAtTip).
+	batchAuthEnforced atomic.Bool
 
 	// batchAuth is the binding to the BatchAuthenticator contract, shared by
 	// registerBatcher, resolveTEEVerifierAddress, the checkBatcherActive gate
@@ -894,6 +900,12 @@ func (l *BatchSubmitter) publishStateToL1(ctx context.Context, queue *txmgr.Queu
 		}
 
 		if l.shouldSkipPublishForActiveSeq(ctx) {
+			// A force-publish must not override the gate (it would double-publish
+			// or revert), but dropping pi silently makes admin_flushBatcher look
+			// like it did nothing.
+			if pi.forcePublish {
+				l.Log.Warn("Discarding a forced publish: this batcher is not currently publishing (see the publish_gate metric)")
+			}
 			return
 		}
 
