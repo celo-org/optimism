@@ -663,6 +663,70 @@ func TestTxMgr_CraftBlobTx(t *testing.T) {
 
 // TestTxMgr_EstimateGas ensures that the tx manager will estimate
 // the gas when candidate gas limit is zero in [CraftTx].
+// risingBlobFeeBackend simulates a new block raising the blob base fee between the fee query and the
+// gas estimation or call. Like a real node, it rejects calls whose blob fee cap is below the new fee.
+type risingBlobFeeBackend struct {
+	*mockBackend
+	quotedFee *big.Int
+	raisedFee *big.Int
+	calls     []ethereum.CallMsg
+}
+
+func (b *risingBlobFeeBackend) BlobBaseFee(ctx context.Context) (*big.Int, error) {
+	return b.quotedFee, nil
+}
+
+func (b *risingBlobFeeBackend) checkBlobFeeCap(msg ethereum.CallMsg) error {
+	b.calls = append(b.calls, msg)
+	if msg.BlobGasFeeCap.Cmp(b.raisedFee) < 0 {
+		return core.ErrBlobFeeCapTooLow
+	}
+	return nil
+}
+
+func (b *risingBlobFeeBackend) CallContract(ctx context.Context, msg ethereum.CallMsg, blockNumber *big.Int) ([]byte, error) {
+	return nil, b.checkBlobFeeCap(msg)
+}
+
+func (b *risingBlobFeeBackend) EstimateGas(ctx context.Context, msg ethereum.CallMsg) (uint64, error) {
+	return 21_000, b.checkBlobFeeCap(msg)
+}
+
+// TestTxMgr_CraftBlobTxWithRisingBlobFee ensures that the gas estimation and call use the blob fee cap
+// of the actual transaction, so that they don't fail when the blob base fee rises in the meantime.
+func TestTxMgr_CraftBlobTxWithRisingBlobFee(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		gasLimit  uint64
+		quotedFee *big.Int
+		expFeeCap *big.Int
+	}{
+		{"call, twice the base fee", 1337, big.NewInt(10 * params.GWei), big.NewInt(20 * params.GWei)},
+		{"call, minimum fee cap", 1337, big.NewInt(1000), defaultMinBlobTxFee},
+		{"estimate, twice the base fee", 0, big.NewInt(10 * params.GWei), big.NewInt(20 * params.GWei)},
+		{"estimate, minimum fee cap", 0, big.NewInt(1000), defaultMinBlobTxFee},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newTestHarness(t)
+			// Raise the fee by 12.5%, about the most it can rise in one block.
+			raisedFee := new(big.Int).Div(new(big.Int).Mul(tt.quotedFee, big.NewInt(9)), big.NewInt(8))
+			backend := &risingBlobFeeBackend{mockBackend: h.backend, quotedFee: tt.quotedFee, raisedFee: raisedFee}
+			h.mgr.backend = backend
+
+			candidate := h.createBlobTxCandidate()
+			candidate.GasLimit = tt.gasLimit
+			tx, err := h.mgr.craftTx(context.Background(), candidate)
+			require.NoError(t, err)
+			require.Equal(t, tt.expFeeCap, tx.BlobGasFeeCap())
+			require.Len(t, backend.calls, 1)
+			require.Equal(t, tx.BlobGasFeeCap(), backend.calls[0].BlobGasFeeCap)
+		})
+	}
+}
+
 func TestTxMgr_EstimateGas(t *testing.T) {
 	t.Parallel()
 	h := newTestHarness(t)
