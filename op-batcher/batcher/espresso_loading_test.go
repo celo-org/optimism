@@ -397,7 +397,13 @@ func TestEspressoLoadBatchStopsWithoutAdvancing(t *testing.T) {
 func TestEspressoLoadingLoopClearsRejectedBatches(t *testing.T) {
 	for _, scenario := range []string{"malformed batch", "channel manager reorg"} {
 		t.Run(scenario, func(t *testing.T) {
-			batcher, streamer, status := newEspressoLoadingTest(t)
+			batcher, endpoints, status := newEspressoLoadingTestBatcher(t)
+			// One status for the loading tick and one for its clear. Later ticks fail to
+			// fetch it: with no blocks buffered, they would re-anchor the streamer again.
+			endpoints.rollupClient.Mock.On("SyncStatus").Return(status, nil).Twice()
+			endpoints.rollupClient.Mock.On("SyncStatus").Return((*eth.SyncStatus)(nil), context.Canceled)
+			streamer := &loadingTestStreamer{}
+			batcher.espressoSession = &espressoSession{streamer: streamer}
 			_, block11 := newEspressoLoadingBatch(t, batcher, 11, status.LocalSafeL2.Hash)
 			require.NoError(t, batcher.channelMgr.AddL2Block(mustPayloadFromGeth(block11)))
 			parent := block11.Hash()
